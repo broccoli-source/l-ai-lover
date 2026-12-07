@@ -27,17 +27,11 @@ const el = {
   setOllamaBase: $('setOllamaBase'),
   setOllamaModel: $('setOllamaModel'),
   setTemperature: $('setTemperature'),
-  setUserName: $('setUserName'),
-  setUserCall: $('setUserCall'),
-  setUserGender: $('setUserGender'),
-  setUserAge: $('setUserAge'),
   setAvatarInput: $('setAvatarInput'),
   setAvatarPreview: $('setAvatarPreview'),
   setCharName: $('setCharName'),
   setCharPersona: $('setCharPersona'),
   setCharGreeting: $('setCharGreeting'),
-  setAccessPassword: $('setAccessPassword'),
-  setClearAccess: $('setClearAccess'),
   setTtsEnabled: $('setTtsEnabled'),
   setTtsKey: $('setTtsKey'),
   setClearTtsKey: $('setClearTtsKey'),
@@ -45,10 +39,40 @@ const el = {
   setTtsVoice: $('setTtsVoice'),
   btnTtsPreview: $('btnTtsPreview'),
   btnTtsStop: $('btnTtsStop'),
+  cropOverlay: $('cropOverlay'),
+  cropCanvas: $('cropCanvas'),
+  cropZoom: $('cropZoom'),
+  cropConfirm: $('cropConfirm'),
+  cropCancel: $('cropCancel'),
+  cropClose: $('cropClose'),
   loginGate: $('loginGate'),
-  loginForm: $('loginForm'),
-  loginPassword: $('loginPassword'),
-  loginHint: $('loginHint'),
+  authTabs: $('authTabs'),
+  authForm: $('authForm'),
+  authUsername: $('authUsername'),
+  authNickname: $('authNickname'),
+  authPassword: $('authPassword'),
+  authSubmit: $('authSubmit'),
+  authHint: $('authHint'),
+  sideUser: $('sideUser'),
+  sideUserAvatar: $('sideUserAvatar'),
+  sideUserName: $('sideUserName'),
+  sideUserId: $('sideUserId'),
+  profileModal: $('profileModal'),
+  profileAvatar: $('profileAvatar'),
+  profileNick: $('profileNick'),
+  profileUid: $('profileUid'),
+  profileDate: $('profileDate'),
+  profileNickInput: $('profileNickInput'),
+  profileCall: $('profileCall'),
+  profileGender: $('profileGender'),
+  profileAge: $('profileAge'),
+  userAvatarInput: $('userAvatarInput'),
+  btnCopyUid: $('btnCopyUid'),
+  btnSaveProfile: $('btnSaveProfile'),
+  pwOld: $('pwOld'),
+  pwNew: $('pwNew'),
+  btnChangePw: $('btnChangePw'),
+  btnLogout: $('btnLogout'),
   setBgInput: $('setBgInput'),
   bgPreview: $('bgPreview'),
   setProactive: $('setProactive'),
@@ -62,6 +86,7 @@ const el = {
 const state = {
   character: null,
   settings: null,
+  user: null,
   streaming: false,
   quote: null,
 };
@@ -74,7 +99,7 @@ async function api(path, options = {}) {
     if (opts.body && typeof opts.body !== 'string') opts.body = JSON.stringify(opts.body);
   }
   const res = await fetch(path, opts);
-  if (res.status === 401) showLoginGate();
+  if (res.status === 401) showAuthGate();
   if (!res.ok) {
     let msg = `请求失败（${res.status}）`;
     try {
@@ -789,36 +814,147 @@ async function previewTts() {
   }
 }
 
-/* ---------------- 头像 ---------------- */
-function cropAvatar(file, size = 640) {
-  return new Promise((resolve, reject) => {
+/* ---------------- 头像裁剪 ---------------- */
+let cropResolve = null;
+let cropImg = null;
+let cropBase = 1;
+let cropZoomValue = 1;
+let cropX = 0;
+let cropY = 0;
+let cropDrag = null;
+
+function cropSize() {
+  return el.cropCanvas.width;
+}
+
+function cropDims() {
+  const s = cropSize();
+  return {
+    s,
+    w: cropImg.width * cropBase * cropZoomValue,
+    h: cropImg.height * cropBase * cropZoomValue,
+  };
+}
+
+function drawCrop() {
+  if (!cropImg) return;
+  const { s, w, h } = cropDims();
+  cropX = Math.min(0, Math.max(s - w, cropX));
+  cropY = Math.min(0, Math.max(s - h, cropY));
+  const ctx = el.cropCanvas.getContext('2d');
+  ctx.clearRect(0, 0, s, s);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(cropImg, cropX, cropY, w, h);
+}
+
+function setCropZoom(value, anchor = null) {
+  const { s, w, h } = cropDims();
+  const point = anchor || { x: s / 2, y: s / 2 };
+  const rx = (point.x - cropX) / w;
+  const ry = (point.y - cropY) / h;
+  cropZoomValue = value;
+  const dims = cropDims();
+  cropX = point.x - rx * dims.w;
+  cropY = point.y - ry * dims.h;
+  drawCrop();
+}
+
+function openCrop(file) {
+  return new Promise((resolve) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
-      const side = Math.min(img.width, img.height);
-      const sx = (img.width - side) / 2;
-      const sy = (img.height - side) / 2;
-      const canvas = document.createElement('canvas');
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext('2d');
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+      cropImg = img;
+      const s = cropSize();
+      cropBase = Math.max(s / img.width, s / img.height);
+      cropZoomValue = 1;
+      cropX = (s - img.width * cropBase) / 2;
+      cropY = (s - img.height * cropBase) / 2;
+      el.cropZoom.value = '1';
+      el.cropOverlay.classList.remove('hidden');
+      drawCrop();
       URL.revokeObjectURL(url);
-      canvas.toBlob((blob) => {
-        if (!blob) {
-          reject(new Error('头像处理失败'));
-          return;
-        }
-        resolve(new File([blob], 'avatar.png', { type: 'image/png' }));
-      }, 'image/png');
+      cropResolve = resolve;
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
-      reject(new Error('无法读取这张图片'));
+      resolve(null);
     };
     img.src = url;
   });
+}
+
+function closeCrop(file) {
+  el.cropOverlay.classList.add('hidden');
+  cropImg = null;
+  if (cropResolve) {
+    cropResolve(file);
+    cropResolve = null;
+  }
+}
+
+function confirmCrop() {
+  if (!cropImg) {
+    closeCrop(null);
+    return;
+  }
+  const { w, h } = cropDims();
+  const out = document.createElement('canvas');
+  out.width = 640;
+  out.height = 640;
+  const ctx = out.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(cropImg, cropX, cropY, w, h);
+  out.toBlob((blob) => {
+    if (!blob) {
+      closeCrop(null);
+      return;
+    }
+    closeCrop(new File([blob], 'avatar.png', { type: 'image/png' }));
+  }, 'image/png');
+}
+
+function bindCropEvents() {
+  el.cropZoom.addEventListener('input', () => setCropZoom(parseFloat(el.cropZoom.value)));
+  el.cropConfirm.addEventListener('click', confirmCrop);
+  el.cropCancel.addEventListener('click', () => closeCrop(null));
+  el.cropClose.addEventListener('click', () => closeCrop(null));
+  el.cropOverlay.addEventListener('mousedown', (ev) => {
+    if (ev.target === el.cropOverlay) closeCrop(null);
+  });
+  const canvas = el.cropCanvas;
+  canvas.addEventListener('pointerdown', (ev) => {
+    if (!cropImg) return;
+    cropDrag = { x: ev.clientX, y: ev.clientY, ox: cropX, oy: cropY };
+    canvas.setPointerCapture(ev.pointerId);
+  });
+  canvas.addEventListener('pointermove', (ev) => {
+    if (!cropDrag) return;
+    const rect = canvas.getBoundingClientRect();
+    const k = cropSize() / rect.width;
+    cropX = cropDrag.ox + (ev.clientX - cropDrag.x) * k;
+    cropY = cropDrag.oy + (ev.clientY - cropDrag.y) * k;
+    drawCrop();
+  });
+  const endDrag = (ev) => {
+    if (!cropDrag) return;
+    cropDrag = null;
+    try { canvas.releasePointerCapture(ev.pointerId); } catch (_) { /* ignore */ }
+  };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener('wheel', (ev) => {
+    if (!cropImg) return;
+    ev.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const anchor = {
+      x: (ev.clientX - rect.left) * (cropSize() / rect.width),
+      y: (ev.clientY - rect.top) * (cropSize() / rect.height),
+    };
+    const next = Math.min(3, Math.max(1, cropZoomValue - ev.deltaY * 0.0015));
+    el.cropZoom.value = String(next);
+    setCropZoom(next, anchor);
+  }, { passive: false });
 }
 
 async function uploadAvatar(file) {
@@ -826,14 +962,8 @@ async function uploadAvatar(file) {
     toast('头像不能超过 5MB', 'error');
     return;
   }
-  let upload = file;
-  try {
-    upload = await cropAvatar(file);
-  } catch (_) {
-    upload = file;
-  }
   const form = new FormData();
-  form.append('avatar', upload);
+  form.append('avatar', file);
   try {
     const data = await api('/api/character/avatar', { method: 'POST', body: form });
     state.character = data.character;
@@ -867,18 +997,12 @@ function openSettingsModal() {
   el.setOllamaBase.value = s.ollama_base || '';
   el.setOllamaModel.value = s.ollama_model || '';
   el.setTemperature.value = s.temperature || '0.9';
-  el.setUserName.value = s.user_name || '';
-  el.setUserCall.value = s.user_call || '';
-  el.setUserGender.value = s.user_gender || '';
-  el.setUserAge.value = s.user_age || '';
   el.setProactive.checked = s.proactive_enabled !== '0';
   el.setNotify.checked = notifyEnabled();
   const char = state.character || {};
   el.setCharName.value = char.name || '';
   el.setCharPersona.value = char.persona || '';
   el.setCharGreeting.value = char.greeting || '';
-  el.setAccessPassword.value = '';
-  el.setClearAccess.checked = false;
   el.setTtsEnabled.checked = s.tts_enabled === '1';
   el.setTtsKey.value = '';
   el.setTtsKey.placeholder = s.has_tts_key ? '已保存，留空则不修改' : 'MiniMax API Key';
@@ -900,14 +1024,8 @@ async function saveSettings(event) {
     ollama_base: el.setOllamaBase.value.trim(),
     ollama_model: el.setOllamaModel.value.trim(),
     temperature: el.setTemperature.value,
-    user_name: el.setUserName.value.trim(),
-    user_call: el.setUserCall.value.trim(),
-    user_gender: el.setUserGender.value,
-    user_age: el.setUserAge.value.trim(),
     proactive_enabled: el.setProactive.checked ? '1' : '0',
     clear_api_key: el.setClearKey.checked,
-    access_password: el.setAccessPassword.value.trim(),
-    clear_access_password: el.setClearAccess.checked,
     tts_enabled: el.setTtsEnabled.checked ? '1' : '0',
     tts_region: el.setTtsRegion.value,
     tts_voice: el.setTtsVoice.value,
@@ -1240,17 +1358,44 @@ function bindEvents() {
   el.btnCancelQuote.addEventListener('click', clearQuote);
   el.btnTtsPreview.addEventListener('click', previewTts);
   el.btnTtsStop.addEventListener('click', stopPreviewTts);
-  el.loginForm.addEventListener('submit', submitLogin);
+  bindCropEvents();
+  setAuthMode('login');
+  el.authForm.addEventListener('submit', submitAuth);
+  el.authTabs.querySelectorAll('.auth-tab').forEach((btn) => {
+    btn.addEventListener('click', () => setAuthMode(btn.dataset.mode));
+  });
+  el.sideUser.addEventListener('click', openProfile);
+  el.btnSaveProfile.addEventListener('click', saveProfile);
+  el.btnChangePw.addEventListener('click', changePassword);
+  el.btnLogout.addEventListener('click', logout);
+  el.btnCopyUid.addEventListener('click', copyUid);
+  el.userAvatarInput.addEventListener('change', async () => {
+    const file = el.userAvatarInput.files && el.userAvatarInput.files[0];
+    el.userAvatarInput.value = '';
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      toast('头像不能超过 5MB', 'error');
+      return;
+    }
+    const cropped = await openCrop(file);
+    if (cropped) uploadUserAvatar(cropped);
+  });
   document.addEventListener('click', closeMessageMenu);
   document.addEventListener('scroll', closeMessageMenu, true);
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') closeMessageMenu();
   });
 
-  el.setAvatarInput.addEventListener('change', () => {
+  el.setAvatarInput.addEventListener('change', async () => {
     const file = el.setAvatarInput.files && el.setAvatarInput.files[0];
-    if (file) uploadAvatar(file);
     el.setAvatarInput.value = '';
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      toast('头像不能超过 5MB', 'error');
+      return;
+    }
+    const cropped = await openCrop(file);
+    if (cropped) uploadAvatar(cropped);
   });
 
   el.setBgInput.addEventListener('change', () => {
@@ -1326,47 +1471,197 @@ function bindEvents() {
   }, { once: true });
 }
 
-/* ---------------- 访问密码 ---------------- */
-function showLoginGate() {
+/* ---------------- 账号登录 / 个人主页 ---------------- */
+let authMode = 'login';
+
+function showAuthGate() {
   if (!el.loginGate) return;
   el.loginGate.classList.remove('hidden');
-  if (el.loginPassword) el.loginPassword.focus();
+  if (el.authUsername) el.authUsername.focus();
 }
 
-function hideLoginGate() {
+function hideAuthGate() {
   if (el.loginGate) el.loginGate.classList.add('hidden');
+}
+
+function setAuthMode(mode) {
+  authMode = mode;
+  el.authTabs.querySelectorAll('.auth-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.mode === mode);
+  });
+  el.authNickname.classList.toggle('hidden', mode !== 'register');
+  el.authPassword.autocomplete = mode === 'register' ? 'new-password' : 'current-password';
+  el.authSubmit.textContent = mode === 'register' ? '注册并进入' : '登录';
+  el.authHint.textContent = '';
 }
 
 async function checkAuth() {
   try {
     const data = await api('/api/auth');
-    if (data.required && !data.ok) {
-      showLoginGate();
+    state.user = data.user || null;
+    if (!data.ok || !state.user) {
+      showAuthGate();
       return false;
     }
-  } catch (_) { /* 离线时交给后续请求处理 */ }
-  hideLoginGate();
+  } catch (_) {
+    showAuthGate();
+    return false;
+  }
+  hideAuthGate();
+  renderUserChip();
   return true;
 }
 
-async function submitLogin(event) {
+async function submitAuth(event) {
   event.preventDefault();
-  const password = (el.loginPassword.value || '').trim();
-  if (!password) return;
-  el.loginHint.textContent = '';
+  const username = el.authUsername.value.trim();
+  const password = el.authPassword.value;
+  if (!username || !password) {
+    el.authHint.textContent = '请填写用户名和密码';
+    return;
+  }
+  const payload = { username, password };
+  if (authMode === 'register') payload.nickname = el.authNickname.value.trim();
+  el.authHint.textContent = '';
   try {
-    const res = await fetch('/api/login', {
+    const res = await fetch(authMode === 'register' ? '/api/register' : '/api/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password }),
+      body: JSON.stringify(payload),
     });
     if (!res.ok) {
-      el.loginHint.textContent = res.status === 401 ? '密码不对，再试一次' : `登录失败（${res.status}）`;
+      let msg = authMode === 'register' ? '注册失败' : '用户名或密码错误';
+      try {
+        const data = await res.json();
+        if (typeof data.detail === 'string') msg = data.detail;
+      } catch (_) { /* ignore */ }
+      el.authHint.textContent = msg;
       return;
     }
     window.location.reload();
   } catch (_) {
-    el.loginHint.textContent = '网络异常，请稍后重试';
+    el.authHint.textContent = '网络异常，请稍后重试';
+  }
+}
+
+function renderUserChip() {
+  const u = state.user;
+  if (!u) {
+    el.sideUser.classList.add('hidden');
+    return;
+  }
+  el.sideUser.classList.remove('hidden');
+  el.sideUserAvatar.innerHTML = '';
+  if (u.avatar) {
+    const img = document.createElement('img');
+    img.src = '/media/' + u.avatar;
+    img.alt = u.nickname || u.username;
+    el.sideUserAvatar.appendChild(img);
+  } else {
+    el.sideUserAvatar.textContent = (u.nickname || u.username || '我').slice(0, 1);
+  }
+  el.sideUserName.textContent = u.nickname || u.username;
+  el.sideUserId.textContent = 'ID ' + u.uid;
+}
+
+function renderProfileAvatar() {
+  const u = state.user || {};
+  el.profileAvatar.innerHTML = '';
+  if (u.avatar) {
+    const img = document.createElement('img');
+    img.src = '/media/' + u.avatar;
+    img.alt = u.nickname || u.username || '';
+    el.profileAvatar.appendChild(img);
+  } else {
+    el.profileAvatar.textContent = (u.nickname || u.username || '我').slice(0, 1);
+  }
+}
+
+function openProfile() {
+  const u = state.user;
+  if (!u) return;
+  el.profileNick.textContent = u.nickname || u.username;
+  el.profileUid.textContent = u.uid;
+  el.profileDate.textContent = '注册于 ' + String(u.created_at || '').slice(0, 10);
+  el.profileNickInput.value = u.nickname || '';
+  el.profileCall.value = u.call_name || '';
+  el.profileGender.value = u.gender || '';
+  el.profileAge.value = u.age || '';
+  el.pwOld.value = '';
+  el.pwNew.value = '';
+  renderProfileAvatar();
+  el.profileModal.classList.remove('hidden');
+}
+
+async function saveProfile() {
+  const payload = {
+    nickname: el.profileNickInput.value.trim(),
+    call_name: el.profileCall.value.trim(),
+    gender: el.profileGender.value,
+    age: el.profileAge.value.trim(),
+  };
+  try {
+    const data = await api('/api/me', { method: 'PUT', body: payload });
+    state.user = data.user;
+    renderUserChip();
+    openProfile();
+    toast('资料已保存');
+  } catch (err) {
+    toast(err.message || '保存失败', 'error');
+  }
+}
+
+async function changePassword() {
+  if (!el.pwOld.value || !el.pwNew.value) {
+    toast('请填写原密码和新密码', 'error');
+    return;
+  }
+  try {
+    await api('/api/me/password', {
+      method: 'PUT',
+      body: { old: el.pwOld.value, new: el.pwNew.value },
+    });
+    el.pwOld.value = '';
+    el.pwNew.value = '';
+    toast('密码已修改');
+  } catch (err) {
+    toast(err.message || '修改失败', 'error');
+  }
+}
+
+async function logout() {
+  try {
+    await api('/api/logout', { method: 'POST' });
+  } catch (_) { /* ignore */ }
+  window.location.reload();
+}
+
+async function uploadUserAvatar(file) {
+  if (file.size > 5 * 1024 * 1024) {
+    toast('头像不能超过 5MB', 'error');
+    return;
+  }
+  const form = new FormData();
+  form.append('avatar', file);
+  try {
+    const data = await api('/api/me/avatar', { method: 'POST', body: form });
+    state.user = data.user;
+    renderUserChip();
+    renderProfileAvatar();
+    toast('头像已更换');
+  } catch (err) {
+    toast(err.message || '上传失败', 'error');
+  }
+}
+
+async function copyUid() {
+  const uid = (state.user && state.user.uid) || '';
+  if (!uid) return;
+  try {
+    await navigator.clipboard.writeText(uid);
+    toast('ID 已复制');
+  } catch (_) {
+    toast('复制失败，请手动选择复制', 'error');
   }
 }
 

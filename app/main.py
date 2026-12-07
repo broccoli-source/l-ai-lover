@@ -30,10 +30,11 @@ app.mount("/backgrounds", StaticFiles(directory=str(db.BACKGROUND_DIR)), name="b
 app.mount("/audio", StaticFiles(directory=str(db.AUDIO_DIR)), name="audio")
 
 
-# ---------------- 访问密码 ----------------
-AUTH_COOKIE = "l_auth"
-AUTH_MAX_AGE = 30 * 24 * 3600
-PUBLIC_PATHS = {"/", "/api/auth", "/api/login", "/favicon.ico"}
+# ---------------- 账号（注册 / 登录 / 个人资料） ----------------
+USER_COOKIE = "l_user"
+USER_MAX_AGE = 30 * 24 * 3600
+PUBLIC_PATHS = {"/", "/favicon.ico", "/api/auth", "/api/register", "/api/login", "/api/logout"}
+PUBLIC_PREFIXES = ("/static/", "/media/", "/backgrounds/", "/audio/")
 
 
 def _hash_password(password: str, salt: str | None = None) -> str:
@@ -51,45 +52,172 @@ def _check_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(expected, digest)
 
 
-def _auth_token(stored: str) -> str:
-    return hmac.new(stored.encode("utf-8"), b"l-auth", hashlib.sha256).hexdigest()
+def _user_secret() -> str:
+    secret = db.get_settings().get("user_secret", "")
+    if not secret:
+        secret = secrets.token_hex(32)
+        db.save_settings({"user_secret": secret})
+    return secret
 
 
-def _authed(request: Request, stored: str) -> bool:
-    return hmac.compare_digest(request.cookies.get(AUTH_COOKIE, ""), _auth_token(stored))
+def _user_cookie(uid: str) -> str:
+    sig = hmac.new(_user_secret().encode(), uid.encode(), hashlib.sha256).hexdigest()
+    return f"{uid}.{sig}"
+
+
+def _user_from_cookie(value: str) -> dict | None:
+    if not value or "." not in value:
+        return None
+    uid, sig = value.rsplit(".", 1)
+    expected = hmac.new(_user_secret().encode(), uid.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected):
+        return None
+    return db.get_user_by_uid(uid)
+
+
+def _public_user(user: dict) -> dict:
+    return {
+        "uid": user["uid"],
+        "username": user["username"],
+        "nickname": user["nickname"],
+        "call_name": user["call_name"],
+        "gender": user["gender"],
+        "age": user["age"],
+        "avatar": user["avatar"],
+        "created_at": user["created_at"],
+    }
+
+
+def _user_settings(request: Request) -> dict:
+    """全局设置 + 当前账号的个人资料（称呼 / 性别 / 年龄跟随账号）。"""
+    settings = db.get_settings()
+    user = getattr(request.state, "user", None)
+    if user:
+        settings = dict(settings)
+        settings["user_name"] = user["nickname"] or user["username"]
+        settings["user_call"] = user["call_name"]
+        settings["user_gender"] = user["gender"]
+        settings["user_age"] = user["age"]
+    return settings
+
+
+class RegisterIn(BaseModel):
+    username: str
+    password: str
+    nickname: str = ""
+
+
+class LoginIn(BaseModel):
+    username: str
+    password: str
+
+
+class UserProfileIn(BaseModel):
+    nickname: str = ""
+    call_name: str = ""
+    gender: str = ""
+    age: str = ""
+
+
+class PasswordIn(BaseModel):
+    old: str = ""
+    new: str = ""
 
 
 @app.middleware("http")
-async def auth_guard(request: Request, call_next):
+async def user_guard(request: Request, call_next):
+    """登录后 request.state.device 即账号 uid，聊天与记忆按账号隔离。"""
+    token = request.cookies.get(USER_COOKIE, "")
+    user = _user_from_cookie(token) if token else None
+    request.state.user = user
+    request.state.device = user["uid"] if user else ""
     path = request.url.path
-    if path in PUBLIC_PATHS or path.startswith("/static/"):
-        return await call_next(request)
-    stored = db.get_settings().get("access_hash", "")
-    if stored and not _authed(request, stored):
+    public = path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES)
+    if not public and not user:
         if path.startswith("/api/"):
-            return JSONResponse({"detail": "需要访问密码"}, status_code=401)
+            return JSONResponse({"detail": "请先登录"}, status_code=401)
         return RedirectResponse("/", status_code=302)
     return await call_next(request)
 
 
 @app.get("/api/auth")
 async def api_auth(request: Request):
-    stored = db.get_settings().get("access_hash", "")
-    return {"required": bool(stored), "ok": (not stored) or _authed(request, stored)}
+    user = request.state.user
+    return {"ok": bool(user), "user": _public_user(user) if user else None}
+
+
+@app.post("/api/register")
+async def api_register(payload: RegisterIn):
+    username = payload.username.strip()
+    password = payload.password
+    if not 2 <= len(username) <= 20:
+        raise HTTPException(400, "用户名需要 2–20 个字符")
+    if len(password) < 6:
+        raise HTTPException(400, "密码至少 6 位")
+    if db.get_user_by_username(username):
+        raise HTTPException(409, "用户名已被占用")
+    first = db.count_users() == 0
+    user = db.create_user(username, _hash_password(password),
+                          payload.nickname.strip()[:20])
+    if first:
+        # 第一个账号承接旧版本的聊天记录和“关于你”
+        s = db.get_settings()
+        if s.get("user_call") or s.get("user_gender") or s.get("user_age"):
+            db.update_user_profile(user["uid"], user["nickname"], s.get("user_call", ""),
+                                   s.get("user_gender", ""), s.get("user_age", ""))
+            user = db.get_user_by_uid(user["uid"])
+    if not db.claim_legacy(user["uid"]):
+        db.add_greetings(user["uid"])
+    resp = JSONResponse({"ok": True, "user": _public_user(user)})
+    resp.set_cookie(USER_COOKIE, _user_cookie(user["uid"]), max_age=USER_MAX_AGE,
+                    httponly=True, samesite="lax", path="/")
+    return resp
 
 
 @app.post("/api/login")
-async def api_login(payload: dict):
-    stored = db.get_settings().get("access_hash", "")
-    if not stored:
-        return JSONResponse({"ok": True})
-    password = str(payload.get("password") or "")
-    if not _check_password(password, stored):
-        raise HTTPException(401, "密码错误")
-    resp = JSONResponse({"ok": True})
-    resp.set_cookie(AUTH_COOKIE, _auth_token(stored), max_age=AUTH_MAX_AGE,
+async def api_login(payload: LoginIn):
+    user = db.get_user_by_username(payload.username.strip())
+    if not user or not _check_password(payload.password, user["password"]):
+        raise HTTPException(401, "用户名或密码错误")
+    resp = JSONResponse({"ok": True, "user": _public_user(user)})
+    resp.set_cookie(USER_COOKIE, _user_cookie(user["uid"]), max_age=USER_MAX_AGE,
                     httponly=True, samesite="lax", path="/")
     return resp
+
+
+@app.post("/api/logout")
+async def api_logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(USER_COOKIE, path="/")
+    return resp
+
+
+@app.put("/api/me")
+async def api_update_me(payload: UserProfileIn, request: Request):
+    user = request.state.user
+    nickname = payload.nickname.strip()[:20] or user["nickname"]
+    db.update_user_profile(user["uid"], nickname, payload.call_name.strip()[:20],
+                           payload.gender.strip()[:4], payload.age.strip()[:3])
+    return {"user": _public_user(db.get_user_by_uid(user["uid"]))}
+
+
+@app.put("/api/me/password")
+async def api_change_password(payload: PasswordIn, request: Request):
+    user = request.state.user
+    if not _check_password(payload.old, user["password"]):
+        raise HTTPException(400, "原密码不正确")
+    if len(payload.new) < 6:
+        raise HTTPException(400, "新密码至少 6 位")
+    db.set_user_password(user["uid"], _hash_password(payload.new))
+    return {"ok": True}
+
+
+@app.post("/api/me/avatar")
+async def api_user_avatar(request: Request, avatar: UploadFile = File(...)):
+    user = request.state.user
+    filename = _save_image(avatar, await avatar.read(), db.AVATAR_DIR)
+    db.set_user_avatar(user["uid"], filename)
+    return {"user": _public_user(db.get_user_by_uid(user["uid"]))}
 
 
 # ---------------- 基础页面 ----------------
@@ -140,7 +268,7 @@ async def api_update_avatar(avatar: UploadFile = File(...)):
 
 
 @app.put("/api/characters/{cid}/profile")
-async def api_update_profile(cid: int, payload: CharacterProfileIn):
+async def api_update_profile(cid: int, payload: CharacterProfileIn, request: Request):
     """修改角色人设：名字 / 人设 / 开场白。"""
     char = db.get_character(cid)
     if not char:
@@ -150,35 +278,35 @@ async def api_update_profile(cid: int, payload: CharacterProfileIn):
     greeting = payload.greeting.strip()[:500] or char["greeting"]
     db.update_character_profile(cid, name, persona, greeting)
     if greeting != char["greeting"]:
-        db.replace_greeting_message(cid, greeting)
+        db.replace_greeting_message(cid, request.state.device, greeting)
     return {"character": db.get_character(cid)}
 
 
 @app.get("/api/characters/{cid}/messages")
-async def api_messages(cid: int):
+async def api_messages(cid: int, request: Request):
     if not db.get_character(cid):
         raise HTTPException(404, "角色不存在")
-    return {"messages": db.get_messages(cid, limit=200)}
+    return {"messages": db.get_messages(cid, request.state.device, limit=200)}
 
 
 @app.delete("/api/characters/{cid}/messages")
-async def api_clear_messages(cid: int):
-    db.clear_messages(cid)
+async def api_clear_messages(cid: int, request: Request):
+    db.clear_messages(cid, request.state.device)
     return {"ok": True}
 
 
 @app.post("/api/characters/{cid}/messages/{mid}/recall")
-async def api_recall_message(cid: int, mid: int):
+async def api_recall_message(cid: int, mid: int, request: Request):
     """撤回自己发出的某条消息（微信式）。"""
-    if not db.recall_message(cid, mid):
+    if not db.recall_message(cid, request.state.device, mid):
         raise HTTPException(404, "只能撤回自己发出的消息")
     return {"ok": True}
 
 
 @app.delete("/api/characters/{cid}/messages/{mid}")
-async def api_delete_message(cid: int, mid: int):
+async def api_delete_message(cid: int, mid: int, request: Request):
     """删除某条消息（本地删除）。"""
-    if not db.delete_message(cid, mid):
+    if not db.delete_message(cid, request.state.device, mid):
         raise HTTPException(404, "消息不存在")
     return {"ok": True}
 
@@ -245,7 +373,7 @@ async def _make_audio(segments: list[str], settings: dict) -> list[str | None]:
     return [name if result is True else None for name, result in zip(names, results)]
 
 
-async def _stream_reply(cid: int, char: dict, settings: dict, messages: list[dict],
+async def _stream_reply(cid: int, sid: str, char: dict, settings: dict, messages: list[dict],
                         user_text: str):
     """流式生成回复事件（typing / message / meta），聊天与重新生成共用。"""
     yield _sse({"type": "typing"})
@@ -260,7 +388,7 @@ async def _stream_reply(cid: int, char: dict, settings: dict, messages: list[dic
         if index > 0:
             yield _sse({"type": "typing"})
         await asyncio.sleep(random.uniform(0.5, 1.2))
-        mid = db.add_message(cid, "assistant", seg)
+        mid = db.add_message(cid, sid, "assistant", seg)
         sent.append((mid, seg))
         yield _sse({"type": "message", "mid": mid, "text": seg})
 
@@ -280,7 +408,7 @@ async def _stream_reply(cid: int, char: dict, settings: dict, messages: list[dic
 
     memory_added = ""
     if meta["memory"]:
-        db.add_memory(cid, meta["memory"])
+        db.add_memory(cid, sid, meta["memory"])
         memory_added = meta["memory"]
 
     yield _sse({"type": "meta", "mood": meta["mood"], "memory": memory_added})
@@ -295,7 +423,7 @@ def _sse_response(stream) -> StreamingResponse:
 
 
 @app.post("/api/characters/{cid}/chat")
-async def api_chat(cid: int, payload: ChatIn):
+async def api_chat(cid: int, payload: ChatIn, request: Request):
     char = db.get_character(cid)
     if not char:
         raise HTTPException(404, "角色不存在")
@@ -303,12 +431,13 @@ async def api_chat(cid: int, payload: ChatIn):
     if not text:
         raise HTTPException(400, "消息不能为空")
     quote = payload.quote.strip()[:300]
+    sid = request.state.device
 
-    settings = db.get_settings()
-    memories = db.list_memories(cid, limit=30)
+    settings = _user_settings(request)
+    memories = db.list_memories(cid, sid, limit=30)
 
-    user_mid = db.add_message(cid, "user", text, quote)
-    history = db.get_messages(cid, limit=40)
+    user_mid = db.add_message(cid, sid, "user", text, quote)
+    history = db.get_messages(cid, sid, limit=40)
 
     messages = [{"role": "system",
                  "content": prompts.build_system_prompt(char, memories, settings)}]
@@ -318,7 +447,7 @@ async def api_chat(cid: int, payload: ChatIn):
     async def stream():
         try:
             yield _sse({"type": "start", "mid": user_mid})
-            async for event in _stream_reply(cid, char, settings, messages, text):
+            async for event in _stream_reply(cid, sid, char, settings, messages, text):
                 yield event
         except Exception as exc:
             yield _sse({"type": "error", "message": str(exc)})
@@ -327,18 +456,19 @@ async def api_chat(cid: int, payload: ChatIn):
 
 
 @app.post("/api/characters/{cid}/regenerate")
-async def api_regenerate(cid: int):
+async def api_regenerate(cid: int, request: Request):
     """删除最后一条回复并重新生成。"""
     char = db.get_character(cid)
     if not char:
         raise HTTPException(404, "角色不存在")
+    sid = request.state.device
 
-    if db.delete_trailing_assistants(cid) == 0:
+    if db.delete_trailing_assistants(cid, sid) == 0:
         raise HTTPException(400, "没有可重新生成的消息")
 
-    settings = db.get_settings()
-    memories = db.list_memories(cid, limit=30)
-    history = db.get_messages(cid, limit=40)
+    settings = _user_settings(request)
+    memories = db.list_memories(cid, sid, limit=30)
+    history = db.get_messages(cid, sid, limit=40)
     last_user = next((m["content"] for m in reversed(history)
                       if m["role"] == "user" and not m["recalled"]), "")
 
@@ -349,7 +479,7 @@ async def api_regenerate(cid: int):
 
     async def stream():
         try:
-            async for event in _stream_reply(cid, char, settings, messages, last_user):
+            async for event in _stream_reply(cid, sid, char, settings, messages, last_user):
                 yield event
         except Exception as exc:
             yield _sse({"type": "error", "message": str(exc)})
@@ -358,13 +488,14 @@ async def api_regenerate(cid: int):
 
 
 @app.post("/api/characters/{cid}/proactive")
-async def api_proactive(cid: int):
+async def api_proactive(cid: int, request: Request):
     """空闲时由 L 主动发消息。"""
     char = db.get_character(cid)
     if not char:
         raise HTTPException(404, "角色不存在")
+    sid = request.state.device
 
-    history = db.get_messages(cid, limit=20)
+    history = db.get_messages(cid, sid, limit=20)
     if history:
         try:
             last_at = datetime.strptime(history[-1]["created_at"], "%Y-%m-%d %H:%M:%S")
@@ -373,8 +504,8 @@ async def api_proactive(cid: int):
         except ValueError:
             pass
 
-    settings = db.get_settings()
-    memories = db.list_memories(cid, limit=30)
+    settings = _user_settings(request)
+    memories = db.list_memories(cid, sid, limit=30)
     messages = [{"role": "system",
                  "content": prompts.build_system_prompt(char, memories, settings)}]
     messages += [{"role": m["role"], "content": m["content"]}
@@ -390,26 +521,26 @@ async def api_proactive(cid: int):
     audios = await _make_audio(segments, settings)
     out = []
     for seg, audio in zip(segments, audios):
-        mid = db.add_message(cid, "assistant", seg, audio=audio)
+        mid = db.add_message(cid, sid, "assistant", seg, audio=audio)
         out.append({"mid": mid, "text": seg, "audio": audio})
     return {"messages": out}
 
 
 # ---------------- 长期记忆 ----------------
 @app.get("/api/characters/{cid}/memories")
-async def api_memories(cid: int):
-    return {"memories": db.list_memories(cid, limit=100)}
+async def api_memories(cid: int, request: Request):
+    return {"memories": db.list_memories(cid, request.state.device, limit=100)}
 
 
 @app.delete("/api/characters/{cid}/memories/{mid}")
-async def api_delete_memory(cid: int, mid: int):
-    db.delete_memory(cid, mid)
+async def api_delete_memory(cid: int, mid: int, request: Request):
+    db.delete_memory(cid, request.state.device, mid)
     return {"ok": True}
 
 
 @app.delete("/api/characters/{cid}/memories")
-async def api_clear_memories(cid: int):
-    db.clear_memories(cid)
+async def api_clear_memories(cid: int, request: Request):
+    db.clear_memories(cid, request.state.device)
     return {"ok": True}
 
 
@@ -448,7 +579,6 @@ async def api_tts_preview(payload: TtsPreviewIn):
 # ---------------- 设置 ----------------
 ALLOWED_SETTING_KEYS = {
     "provider", "api_base", "model", "ollama_base", "ollama_model", "temperature",
-    "user_name", "user_call", "user_gender", "user_age",
     "proactive_enabled", "tts_enabled", "tts_region", "tts_voice", "tts_model",
 }
 
@@ -464,10 +594,6 @@ async def api_get_settings():
         "ollama_model": s["ollama_model"],
         "temperature": s["temperature"],
         "has_api_key": bool(s.get("api_key")),
-        "user_name": s["user_name"],
-        "user_call": s["user_call"],
-        "user_gender": s["user_gender"],
-        "user_age": s["user_age"],
         "chat_bg": s["chat_bg"],
         "proactive_enabled": s["proactive_enabled"],
         "tts_enabled": s["tts_enabled"],
@@ -475,7 +601,6 @@ async def api_get_settings():
         "tts_voice": s["tts_voice"],
         "tts_model": s["tts_model"],
         "has_tts_key": bool(s.get("tts_key")),
-        "has_access_password": bool(s.get("access_hash")),
     }
 
 
@@ -495,19 +620,5 @@ async def api_save_settings(payload: dict):
     elif str(payload.get("tts_key") or "").strip():
         updates["tts_key"] = str(payload["tts_key"]).strip()
 
-    password_hash = ""
-    password = str(payload.get("access_password") or "").strip()
-    if password:
-        password_hash = _hash_password(password)
-        updates["access_hash"] = password_hash
-    if payload.get("clear_access_password"):
-        updates["access_hash"] = ""
-        password_hash = ""
-
     db.save_settings(updates)
-    resp = JSONResponse({"ok": True})
-    if password_hash:
-        # 设置密码后保持当前会话登录，避免立刻被踢出
-        resp.set_cookie(AUTH_COOKIE, _auth_token(password_hash), max_age=AUTH_MAX_AGE,
-                        httponly=True, samesite="lax", path="/")
-    return resp
+    return {"ok": True}

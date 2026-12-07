@@ -26,6 +26,14 @@
       <div class="char-list" id="charList"></div>
     </div>
     <div class="side-actions">
+      <button type="button" class="side-user hidden" id="sideUser" title="个人主页">
+        <span class="avatar sm" id="sideUserAvatar"></span>
+        <span class="side-user-meta">
+          <span class="side-user-name" id="sideUserName"></span>
+          <span class="side-user-id" id="sideUserId"></span>
+        </span>
+        <span class="side-user-go">›</span>
+      </button>
       <button class="btn btn-ghost" id="btnSettings">⚙ 设置</button>
     </div>
   </aside>
@@ -56,7 +64,7 @@
       </div>
 
       <form class="composer" id="composer">
-        <textarea id="input" rows="1" placeholder="说点什么吧…（Enter 发送，Shift + Enter 换行）"></textarea>
+        <textarea id="input" rows="1" placeholder="说点什么吧…"></textarea>
         <button type="submit" class="send" id="btnSend">发送</button>
       </form>
     </section>
@@ -119,30 +127,6 @@
       </div>
 
       <div class="field-group">
-        <div class="group-title">关于你</div>
-        <label class="field">你的名字 / 昵称
-          <input id="setUserName" maxlength="20" placeholder="例如：阿辰">
-        </label>
-        <label class="field">希望 L 怎么称呼你
-          <input id="setUserCall" maxlength="20" placeholder="留空则用名字，例如：阿辰、哥哥">
-        </label>
-        <div class="field-row">
-          <label class="field">性别
-            <select id="setUserGender">
-              <option value="">未设置</option>
-              <option value="男">男</option>
-              <option value="女">女</option>
-              <option value="其他">其他</option>
-              <option value="保密">保密</option>
-            </select>
-          </label>
-          <label class="field">年龄
-            <input id="setUserAge" type="number" min="1" max="120" placeholder="例如：22">
-          </label>
-        </div>
-      </div>
-
-      <div class="field-group">
         <div class="group-title">语音条（MiniMax）</div>
         <label class="check"><input type="checkbox" id="setTtsEnabled"> 给每条回复附带语音</label>
         <label class="field">MiniMax API Key
@@ -173,16 +157,6 @@
           <button type="button" class="btn btn-ghost hidden" id="btnTtsStop">停止</button>
         </div>
         <p class="tip">语音在文字回复后生成；修改 Key / 音色后先点「保存设置」，再试听。</p>
-      </div>
-
-      <div class="field-group">
-        <div class="group-title">访问密码</div>
-        <label class="field">设置 / 修改访问密码
-          <input id="setAccessPassword" type="password" autocomplete="new-password"
-            placeholder="留空则不修改">
-        </label>
-        <label class="check"><input type="checkbox" id="setClearAccess"> 关闭访问密码（任何人都能访问）</label>
-        <p class="tip">设置后打开网站需先输入密码，登录状态会保持 30 天；手机上同样有效。</p>
       </div>
 
       <label class="field">对话模型来源
@@ -243,13 +217,111 @@
 <div class="login-gate hidden" id="loginGate">
   <div class="login-card">
     <div class="login-logo">L</div>
-    <h3>需要访问密码</h3>
-    <form id="loginForm">
-      <input id="loginPassword" type="password" placeholder="请输入访问密码"
+    <div class="auth-tabs" id="authTabs">
+      <button type="button" class="auth-tab active" data-mode="login">登录</button>
+      <button type="button" class="auth-tab" data-mode="register">注册</button>
+    </div>
+    <form id="authForm">
+      <input id="authUsername" placeholder="用户名" autocomplete="username" maxlength="20" required>
+      <input id="authNickname" class="hidden" placeholder="昵称（L 会这样叫你）" maxlength="20">
+      <input id="authPassword" type="password" placeholder="密码（至少 6 位）"
         autocomplete="current-password" required>
-      <button type="submit" class="btn btn-primary">进入</button>
+      <button type="submit" class="btn btn-primary" id="authSubmit">登录</button>
     </form>
-    <p class="login-hint" id="loginHint"></p>
+    <p class="login-hint" id="authHint"></p>
+  </div>
+</div>
+
+<!-- 个人主页 -->
+<div class="modal hidden" id="profileModal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3>个人主页</h3>
+      <button type="button" class="icon-btn" data-close="profileModal">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="profile-head">
+        <label class="avatar-picker compact">
+          <input type="file" id="userAvatarInput" accept="image/png,image/jpeg,image/webp,image/gif">
+          <div class="avatar xl" id="profileAvatar"></div>
+          <span class="hint">点击更换头像</span>
+        </label>
+        <div class="profile-meta">
+          <div class="profile-nick" id="profileNick">—</div>
+          <div class="profile-uid-row">
+            <span class="profile-label">ID</span>
+            <code id="profileUid">------------</code>
+            <button type="button" class="btn btn-ghost btn-mini" id="btnCopyUid">复制</button>
+          </div>
+          <div class="profile-date" id="profileDate"></div>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <div class="group-title">关于我</div>
+        <label class="field">昵称
+          <input id="profileNickInput" maxlength="20" placeholder="L 会这样叫你">
+        </label>
+        <label class="field">希望 L 怎么称呼我
+          <input id="profileCall" maxlength="20" placeholder="留空则用昵称">
+        </label>
+        <div class="field-row">
+          <label class="field">性别
+            <select id="profileGender">
+              <option value="">未设置</option>
+              <option value="男">男</option>
+              <option value="女">女</option>
+              <option value="其他">其他</option>
+              <option value="保密">保密</option>
+            </select>
+          </label>
+          <label class="field">年龄
+            <input id="profileAge" type="number" min="1" max="120" placeholder="例如：22">
+          </label>
+        </div>
+        <div class="row-end">
+          <button type="button" class="btn btn-primary" id="btnSaveProfile">保存资料</button>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <div class="group-title">修改密码</div>
+        <label class="field">原密码
+          <input id="pwOld" type="password" autocomplete="current-password">
+        </label>
+        <label class="field">新密码
+          <input id="pwNew" type="password" autocomplete="new-password" placeholder="至少 6 位">
+        </label>
+        <div class="row-end">
+          <button type="button" class="btn btn-ghost" id="btnChangePw">修改密码</button>
+        </div>
+      </div>
+
+      <div class="row-end">
+        <button type="button" class="btn btn-ghost danger" id="btnLogout">退出登录</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="crop-overlay hidden" id="cropOverlay">
+  <div class="crop-card">
+    <div class="crop-head">
+      <h3>调整头像</h3>
+      <button type="button" class="icon-btn" id="cropClose" aria-label="关闭">✕</button>
+    </div>
+    <div class="crop-stage">
+      <canvas id="cropCanvas" width="640" height="640"></canvas>
+    </div>
+    <p class="crop-tip">拖动画面调整位置，滑动缩放，最终保存 640×640</p>
+    <div class="crop-zoom">
+      <span>缩放</span>
+      <input type="range" id="cropZoom" min="1" max="3" step="0.01" value="1">
+    </div>
+    <div class="crop-actions">
+      <button type="button" class="btn" id="cropCancel">取消</button>
+      <button type="button" class="btn btn-primary" id="cropConfirm">使用这张</button>
+    </div>
   </div>
 </div>
 

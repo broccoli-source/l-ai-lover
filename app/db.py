@@ -1,5 +1,6 @@
-"""SQLite 数据层：角色、消息、长期记忆、全局设置。"""
+"""SQLite 数据层：角色、消息、长期记忆、用户账号、全局设置。"""
 import os
+import random
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
@@ -31,6 +32,7 @@ CREATE TABLE IF NOT EXISTS characters (
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     character_id INTEGER NOT NULL,
+    session_id TEXT,
     role TEXT NOT NULL,
     content TEXT NOT NULL,
     quote TEXT,
@@ -41,7 +43,20 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE TABLE IF NOT EXISTS memories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     character_id INTEGER NOT NULL,
+    session_id TEXT,
     content TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid TEXT NOT NULL UNIQUE,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password TEXT NOT NULL,
+    nickname TEXT NOT NULL DEFAULT '',
+    call_name TEXT NOT NULL DEFAULT '',
+    gender TEXT NOT NULL DEFAULT '',
+    age TEXT NOT NULL DEFAULT '',
+    avatar TEXT,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS settings (
@@ -50,6 +65,12 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_char ON messages(character_id, id);
 CREATE INDEX IF NOT EXISTS idx_memories_char ON memories(character_id, id);
+"""
+
+# 依赖 session_id 列的索引要等旧库补列之后再建
+SESSION_INDEXES = """
+CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(character_id, session_id, id);
+CREATE INDEX IF NOT EXISTS idx_memories_session ON memories(character_id, session_id, id);
 """
 
 DEFAULT_SETTINGS = {
@@ -112,8 +133,14 @@ def init_db() -> None:
             conn.execute("ALTER TABLE messages ADD COLUMN recalled INTEGER NOT NULL DEFAULT 0")
         if "audio" not in columns:
             conn.execute("ALTER TABLE messages ADD COLUMN audio TEXT")
+        if "session_id" not in columns:
+            conn.execute("ALTER TABLE messages ADD COLUMN session_id TEXT")
+        mem_columns = [r["name"] for r in conn.execute("PRAGMA table_info(memories)").fetchall()]
+        if "session_id" not in mem_columns:
+            conn.execute("ALTER TABLE memories ADD COLUMN session_id TEXT")
         if "quote" not in columns:
             conn.execute("ALTER TABLE messages ADD COLUMN quote TEXT")
+        conn.executescript(SESSION_INDEXES)
         count = conn.execute("SELECT COUNT(*) AS c FROM characters").fetchone()["c"]
         if count == 0:
             cur = conn.execute(
@@ -157,18 +184,20 @@ def update_character_profile(cid: int, name: str, persona: str, greeting: str) -
         )
 
 
-def replace_greeting_message(cid: int, text: str) -> bool:
-    """还没开始聊天时，把开场白那条消息改成新的开场白。"""
+def replace_greeting_message(cid: int, sid: str, text: str) -> bool:
+    """还没开始聊天时，把当前账号的开场白那条消息改成新的开场白。"""
     with db() as conn:
         has_user = conn.execute(
-            "SELECT 1 FROM messages WHERE character_id = ? AND role = 'user' LIMIT 1", (cid,)
+            "SELECT 1 FROM messages WHERE character_id = ? AND session_id = ?"
+            " AND role = 'user' LIMIT 1",
+            (cid, sid),
         ).fetchone()
         if has_user:
             return False
         row = conn.execute(
-            "SELECT id FROM messages WHERE character_id = ? AND role = 'assistant'"
-            " ORDER BY id LIMIT 1",
-            (cid,),
+            "SELECT id FROM messages WHERE character_id = ? AND session_id = ?"
+            " AND role = 'assistant' ORDER BY id LIMIT 1",
+            (cid, sid),
         ).fetchone()
         if not row:
             return False
@@ -177,13 +206,13 @@ def replace_greeting_message(cid: int, text: str) -> bool:
 
 
 # ---------- 消息 ----------
-def add_message(cid: int, role: str, content: str, quote: str | None = None,
+def add_message(cid: int, sid: str, role: str, content: str, quote: str | None = None,
                 audio: str | None = None) -> int:
     with db() as conn:
         cur = conn.execute(
-            "INSERT INTO messages(character_id, role, content, quote, recalled, audio, created_at)"
-            " VALUES(?,?,?,?,0,?,?)",
-            (cid, role, content, quote or None, audio, now()),
+            "INSERT INTO messages(character_id, session_id, role, content, quote, recalled, audio,"
+            " created_at) VALUES(?,?,?,?,?,0,?,?)",
+            (cid, sid, role, content, quote or None, audio, now()),
         )
     return cur.lastrowid
 
@@ -193,86 +222,195 @@ def set_message_audio(mid: int, audio: str) -> None:
         conn.execute("UPDATE messages SET audio = ? WHERE id = ?", (audio, mid))
 
 
-def recall_message(cid: int, mid: int) -> bool:
+def recall_message(cid: int, sid: str, mid: int) -> bool:
     """撤回自己发的消息：保留占位记录，清空内容。"""
     with db() as conn:
         cur = conn.execute(
-            "UPDATE messages SET recalled = 1, content = '', quote = NULL"
-            " WHERE id = ? AND character_id = ? AND role = 'user' AND recalled = 0",
-            (mid, cid),
+            "UPDATE messages SET recalled = 1, content = '', quote = NULL, audio = NULL"
+            " WHERE id = ? AND character_id = ? AND session_id = ? AND role = 'user'"
+            " AND recalled = 0",
+            (mid, cid, sid),
         )
         return cur.rowcount > 0
 
 
-def delete_message(cid: int, mid: int) -> bool:
+def delete_message(cid: int, sid: str, mid: int) -> bool:
     """删除任意一条消息（本地删除，不进模型上下文）。"""
     with db() as conn:
         cur = conn.execute(
-            "DELETE FROM messages WHERE id = ? AND character_id = ?", (mid, cid)
+            "DELETE FROM messages WHERE id = ? AND character_id = ? AND session_id = ?",
+            (mid, cid, sid),
         )
         return cur.rowcount > 0
 
 
-def delete_trailing_assistants(cid: int) -> int:
+def delete_trailing_assistants(cid: int, sid: str) -> int:
     """删除最后一条用户消息之后的所有回复，用于重新生成。"""
     with db() as conn:
         cur = conn.execute(
-            "DELETE FROM messages WHERE character_id = ? AND role = 'assistant' AND id > ("
+            "DELETE FROM messages WHERE character_id = ? AND session_id = ?"
+            " AND role = 'assistant' AND id > ("
             " SELECT COALESCE(MAX(id), 0) FROM messages"
-            " WHERE character_id = ? AND role = 'user')",
-            (cid, cid),
+            " WHERE character_id = ? AND session_id = ? AND role = 'user')",
+            (cid, sid, cid, sid),
         )
         return cur.rowcount
 
 
-def get_messages(cid: int, limit: int = 40) -> list[dict]:
+def get_messages(cid: int, sid: str, limit: int = 40) -> list[dict]:
     with db() as conn:
         rows = conn.execute(
             "SELECT id, role, content, quote, recalled, audio, created_at FROM messages"
-            " WHERE character_id = ? ORDER BY id DESC LIMIT ?",
-            (cid, limit),
+            " WHERE character_id = ? AND session_id = ? ORDER BY id DESC LIMIT ?",
+            (cid, sid, limit),
         ).fetchall()
     return [dict(r) for r in reversed(rows)]
 
 
-def clear_messages(cid: int) -> None:
+def clear_messages(cid: int, sid: str) -> None:
     with db() as conn:
-        conn.execute("DELETE FROM messages WHERE character_id = ?", (cid,))
+        conn.execute(
+            "DELETE FROM messages WHERE character_id = ? AND session_id = ?", (cid, sid)
+        )
+
+
+# ---------- 用户账号 ----------
+def _gen_uid(conn: sqlite3.Connection) -> str:
+    """生成 12 位纯数字唯一 ID（首位非 0）。"""
+    while True:
+        uid = str(random.randint(100000000000, 999999999999))
+        if not conn.execute("SELECT 1 FROM users WHERE uid = ?", (uid,)).fetchone():
+            return uid
+
+
+def create_user(username: str, password: str, nickname: str) -> dict:
+    with db() as conn:
+        uid = _gen_uid(conn)
+        conn.execute(
+            "INSERT INTO users(uid, username, password, nickname, created_at)"
+            " VALUES(?,?,?,?,?)",
+            (uid, username, password, nickname or username, now()),
+        )
+    return get_user_by_uid(uid)
+
+
+def count_users() -> int:
+    with db() as conn:
+        return conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
+
+
+def get_user_by_username(username: str) -> dict | None:
+    with db() as conn:
+        row = conn.execute(
+            "SELECT * FROM users WHERE username = ?", (username,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def get_user_by_uid(uid: str) -> dict | None:
+    with db() as conn:
+        row = conn.execute("SELECT * FROM users WHERE uid = ?", (uid,)).fetchone()
+    return dict(row) if row else None
+
+
+def update_user_profile(uid: str, nickname: str, call_name: str, gender: str,
+                        age: str) -> None:
+    with db() as conn:
+        conn.execute(
+            "UPDATE users SET nickname = ?, call_name = ?, gender = ?, age = ?"
+            " WHERE uid = ?",
+            (nickname, call_name, gender, age, uid),
+        )
+
+
+def set_user_avatar(uid: str, filename: str) -> None:
+    with db() as conn:
+        conn.execute("UPDATE users SET avatar = ? WHERE uid = ?", (filename, uid))
+
+
+def set_user_password(uid: str, password: str) -> None:
+    with db() as conn:
+        conn.execute("UPDATE users SET password = ? WHERE uid = ?", (password, uid))
+
+
+def claim_legacy(sid: str) -> bool:
+    """升级前的旧数据没有所属账号，交给第一个注册的账号（只发生一次）。
+
+    返回是否真的接手了旧数据。
+    """
+    with db() as conn:
+        row = conn.execute(
+            "SELECT value FROM settings WHERE key = 'legacy_claimed'"
+        ).fetchone()
+        if row and row["value"] == "1":
+            return False
+        cur_msg = conn.execute(
+            "UPDATE messages SET session_id = ? WHERE session_id IS NULL", (sid,)
+        )
+        cur_mem = conn.execute(
+            "UPDATE memories SET session_id = ? WHERE session_id IS NULL", (sid,)
+        )
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES('legacy_claimed', '1')"
+            " ON CONFLICT(key) DO UPDATE SET value = '1'"
+        )
+        return (cur_msg.rowcount or 0) + (cur_mem.rowcount or 0) > 0
+
+
+def add_greetings(sid: str) -> None:
+    """新账号开局收到每个角色的开场白，聊天记录仍彼此独立。"""
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT id, greeting FROM characters WHERE greeting <> '' ORDER BY id"
+        ).fetchall()
+        for row in rows:
+            conn.execute(
+                "INSERT INTO messages(character_id, session_id, role, content, recalled,"
+                " created_at) VALUES(?,?,?,?,0,?)",
+                (row["id"], sid, "assistant", row["greeting"], now()),
+            )
 
 
 # ---------- 长期记忆 ----------
-def add_memory(cid: int, content: str) -> int:
+def add_memory(cid: int, sid: str, content: str) -> int:
     with db() as conn:
         cur = conn.execute(
-            "INSERT INTO memories(character_id, content, created_at) VALUES(?,?,?)",
-            (cid, content.strip(), now()),
+            "INSERT INTO memories(character_id, session_id, content, created_at)"
+            " VALUES(?,?,?,?)",
+            (cid, sid, content.strip(), now()),
         )
         conn.execute(
-            "DELETE FROM memories WHERE character_id = ? AND id NOT IN ("
-            " SELECT id FROM memories WHERE character_id = ? ORDER BY id DESC LIMIT 100)",
-            (cid, cid),
+            "DELETE FROM memories WHERE character_id = ? AND session_id = ? AND id NOT IN ("
+            " SELECT id FROM memories WHERE character_id = ? AND session_id = ?"
+            " ORDER BY id DESC LIMIT 100)",
+            (cid, sid, cid, sid),
         )
     return cur.lastrowid
 
 
-def list_memories(cid: int, limit: int = 30) -> list[dict]:
+def list_memories(cid: int, sid: str, limit: int = 30) -> list[dict]:
     with db() as conn:
         rows = conn.execute(
             "SELECT id, content, created_at FROM memories"
-            " WHERE character_id = ? ORDER BY id DESC LIMIT ?",
-            (cid, limit),
+            " WHERE character_id = ? AND session_id = ? ORDER BY id DESC LIMIT ?",
+            (cid, sid, limit),
         ).fetchall()
     return [dict(r) for r in reversed(rows)]
 
 
-def delete_memory(cid: int, mid: int) -> None:
+def delete_memory(cid: int, sid: str, mid: int) -> None:
     with db() as conn:
-        conn.execute("DELETE FROM memories WHERE id = ? AND character_id = ?", (mid, cid))
+        conn.execute(
+            "DELETE FROM memories WHERE id = ? AND character_id = ? AND session_id = ?",
+            (mid, cid, sid),
+        )
 
 
-def clear_memories(cid: int) -> None:
+def clear_memories(cid: int, sid: str) -> None:
     with db() as conn:
-        conn.execute("DELETE FROM memories WHERE character_id = ?", (cid,))
+        conn.execute(
+            "DELETE FROM memories WHERE character_id = ? AND session_id = ?", (cid, sid)
+        )
 
 
 # SQLite 里对应 key 为空时，尝试从环境变量取（容器 / Railway / Render 部署用）
