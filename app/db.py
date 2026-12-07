@@ -139,6 +139,33 @@ def set_avatar(cid: int, avatar: str) -> None:
         conn.execute("UPDATE characters SET avatar = ? WHERE id = ?", (avatar, cid))
 
 
+def update_character_profile(cid: int, name: str, persona: str, greeting: str) -> None:
+    with db() as conn:
+        conn.execute(
+            "UPDATE characters SET name = ?, persona = ?, greeting = ? WHERE id = ?",
+            (name, persona, greeting, cid),
+        )
+
+
+def replace_greeting_message(cid: int, text: str) -> bool:
+    """还没开始聊天时，把开场白那条消息改成新的开场白。"""
+    with db() as conn:
+        has_user = conn.execute(
+            "SELECT 1 FROM messages WHERE character_id = ? AND role = 'user' LIMIT 1", (cid,)
+        ).fetchone()
+        if has_user:
+            return False
+        row = conn.execute(
+            "SELECT id FROM messages WHERE character_id = ? AND role = 'assistant'"
+            " ORDER BY id LIMIT 1",
+            (cid,),
+        ).fetchone()
+        if not row:
+            return False
+        conn.execute("UPDATE messages SET content = ? WHERE id = ?", (text, row["id"]))
+        return True
+
+
 # ---------- 消息 ----------
 def add_message(cid: int, role: str, content: str, quote: str | None = None) -> int:
     with db() as conn:

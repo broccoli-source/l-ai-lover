@@ -37,6 +37,12 @@ class ChatIn(BaseModel):
     quote: str = ""
 
 
+class CharacterProfileIn(BaseModel):
+    name: str = ""
+    persona: str = ""
+    greeting: str = ""
+
+
 def _save_image(upload: UploadFile, data: bytes, directory: Path) -> str:
     ext = Path(upload.filename or "").suffix.lower()
     if ext not in ALLOWED_IMAGE_EXT:
@@ -65,6 +71,21 @@ async def api_update_avatar(avatar: UploadFile = File(...)):
     filename = _save_image(avatar, await avatar.read(), db.AVATAR_DIR)
     db.set_avatar(char["id"], filename)
     return {"character": db.get_character(char["id"])}
+
+
+@app.put("/api/characters/{cid}/profile")
+async def api_update_profile(cid: int, payload: CharacterProfileIn):
+    """修改角色人设：名字 / 人设 / 开场白。"""
+    char = db.get_character(cid)
+    if not char:
+        raise HTTPException(404, "角色不存在")
+    name = payload.name.strip()[:20] or char["name"]
+    persona = payload.persona.strip()[:6000] or char["persona"]
+    greeting = payload.greeting.strip()[:500] or char["greeting"]
+    db.update_character_profile(cid, name, persona, greeting)
+    if greeting != char["greeting"]:
+        db.replace_greeting_message(cid, greeting)
+    return {"character": db.get_character(cid)}
 
 
 @app.get("/api/characters/{cid}/messages")

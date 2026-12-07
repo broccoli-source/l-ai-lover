@@ -33,6 +33,9 @@ const el = {
   setUserAge: $('setUserAge'),
   setAvatarInput: $('setAvatarInput'),
   setAvatarPreview: $('setAvatarPreview'),
+  setCharName: $('setCharName'),
+  setCharPersona: $('setCharPersona'),
+  setCharGreeting: $('setCharGreeting'),
   setBgInput: $('setBgInput'),
   bgPreview: $('bgPreview'),
   setProactive: $('setProactive'),
@@ -693,6 +696,10 @@ function openSettingsModal() {
   el.setUserAge.value = s.user_age || '';
   el.setProactive.checked = s.proactive_enabled !== '0';
   el.setNotify.checked = notifyEnabled();
+  const char = state.character || {};
+  el.setCharName.value = char.name || '';
+  el.setCharPersona.value = char.persona || '';
+  el.setCharGreeting.value = char.greeting || '';
   setAvatar(el.setAvatarPreview, state.character);
   renderBgPreview();
   toggleProviderGroups();
@@ -720,6 +727,19 @@ async function saveSettings(event) {
 
   try {
     await api('/api/settings', { method: 'PUT', body: payload });
+    if (state.character) {
+      const data = await api(`/api/characters/${state.character.id}/profile`, {
+        method: 'PUT',
+        body: {
+          name: el.setCharName.value.trim(),
+          persona: el.setCharPersona.value.trim(),
+          greeting: el.setCharGreeting.value.trim(),
+        },
+      });
+      state.character = data.character;
+      renderHeader();
+      renderCharCard();
+    }
     await loadSettings();
     el.settingsModal.classList.add('hidden');
     resetIdle();
