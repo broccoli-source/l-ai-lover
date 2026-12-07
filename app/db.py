@@ -10,11 +10,13 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("DATA_DIR") or BASE_DIR / "data")
 AVATAR_DIR = DATA_DIR / "avatars"
 BACKGROUND_DIR = DATA_DIR / "backgrounds"
+AUDIO_DIR = DATA_DIR / "audio"
 DB_PATH = DATA_DIR / "app.db"
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 AVATAR_DIR.mkdir(parents=True, exist_ok=True)
 BACKGROUND_DIR.mkdir(parents=True, exist_ok=True)
+AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS characters (
@@ -33,6 +35,7 @@ CREATE TABLE IF NOT EXISTS messages (
     content TEXT NOT NULL,
     quote TEXT,
     recalled INTEGER NOT NULL DEFAULT 0,
+    audio TEXT,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS memories (
@@ -63,6 +66,11 @@ DEFAULT_SETTINGS = {
     "user_age": "",
     "chat_bg": "",                     # 聊天背景图片文件名
     "proactive_enabled": "1",          # 是否允许主动发消息
+    "tts_enabled": "0",                # 是否生成语音条
+    "tts_key": "",                     # MiniMax API Key
+    "tts_region": "cn",                # cn（中国大陆）| global（海外）
+    "tts_voice": "female-shaonv",      # MiniMax 音色 ID
+    "tts_model": "speech-02-hd",       # MiniMax 语音模型
 }
 
 DEFAULT_CHARACTER = {
@@ -102,6 +110,8 @@ def init_db() -> None:
         columns = [r["name"] for r in conn.execute("PRAGMA table_info(messages)").fetchall()]
         if "recalled" not in columns:
             conn.execute("ALTER TABLE messages ADD COLUMN recalled INTEGER NOT NULL DEFAULT 0")
+        if "audio" not in columns:
+            conn.execute("ALTER TABLE messages ADD COLUMN audio TEXT")
         if "quote" not in columns:
             conn.execute("ALTER TABLE messages ADD COLUMN quote TEXT")
         count = conn.execute("SELECT COUNT(*) AS c FROM characters").fetchone()["c"]
@@ -167,14 +177,20 @@ def replace_greeting_message(cid: int, text: str) -> bool:
 
 
 # ---------- 消息 ----------
-def add_message(cid: int, role: str, content: str, quote: str | None = None) -> int:
+def add_message(cid: int, role: str, content: str, quote: str | None = None,
+                audio: str | None = None) -> int:
     with db() as conn:
         cur = conn.execute(
-            "INSERT INTO messages(character_id, role, content, quote, recalled, created_at)"
-            " VALUES(?,?,?,?,0,?)",
-            (cid, role, content, quote or None, now()),
+            "INSERT INTO messages(character_id, role, content, quote, recalled, audio, created_at)"
+            " VALUES(?,?,?,?,0,?,?)",
+            (cid, role, content, quote or None, audio, now()),
         )
     return cur.lastrowid
+
+
+def set_message_audio(mid: int, audio: str) -> None:
+    with db() as conn:
+        conn.execute("UPDATE messages SET audio = ? WHERE id = ?", (audio, mid))
 
 
 def recall_message(cid: int, mid: int) -> bool:
@@ -212,7 +228,7 @@ def delete_trailing_assistants(cid: int) -> int:
 def get_messages(cid: int, limit: int = 40) -> list[dict]:
     with db() as conn:
         rows = conn.execute(
-            "SELECT id, role, content, quote, recalled, created_at FROM messages"
+            "SELECT id, role, content, quote, recalled, audio, created_at FROM messages"
             " WHERE character_id = ? ORDER BY id DESC LIMIT ?",
             (cid, limit),
         ).fetchall()

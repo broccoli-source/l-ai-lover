@@ -38,6 +38,13 @@ const el = {
   setCharGreeting: $('setCharGreeting'),
   setAccessPassword: $('setAccessPassword'),
   setClearAccess: $('setClearAccess'),
+  setTtsEnabled: $('setTtsEnabled'),
+  setTtsKey: $('setTtsKey'),
+  setClearTtsKey: $('setClearTtsKey'),
+  setTtsRegion: $('setTtsRegion'),
+  setTtsVoice: $('setTtsVoice'),
+  btnTtsPreview: $('btnTtsPreview'),
+  btnTtsStop: $('btnTtsStop'),
   loginGate: $('loginGate'),
   loginForm: $('loginForm'),
   loginPassword: $('loginPassword'),
@@ -215,12 +222,29 @@ function maybeTimeDivider(timeValue) {
   lastMsgTime = ts;
 }
 
-function appendMessage(role, text, mid = null, quote = null, timeValue = null) {
+function splitActionText(text) {
+  const actions = [];
+  const rest = (text || '').replace(/\*([^*\n]+)\*/g, (_, action) => {
+    const item = action.trim();
+    if (item) actions.push(item);
+    return ' ';
+  }).replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  return { rest, actions };
+}
+
+function appendMessage(role, text, mid = null, quote = null, timeValue = null, audio = null) {
   maybeTimeDivider(timeValue);
+  let display = text || '';
+  let actions = [];
+  if (role === 'assistant') {
+    const split = splitActionText(display);
+    display = split.rest;
+    actions = split.actions;
+  }
   const row = document.createElement('div');
   row.className = 'msg ' + role;
   row.dataset.role = role;
-  row.dataset.text = text || '';
+  row.dataset.text = display;
   if (mid) row.dataset.mid = String(mid);
   if (role === 'assistant') {
     row.appendChild(makeAvatar(state.character, 'sm'));
@@ -228,20 +252,32 @@ function appendMessage(role, text, mid = null, quote = null, timeValue = null) {
   const body = document.createElement('div');
   body.className = 'msg-body';
 
-  const bubble = document.createElement('div');
-  bubble.className = 'bubble';
-  if (quote) {
-    const quoted = document.createElement('div');
-    quoted.className = 'quote-block';
-    quoted.innerHTML = formatText(quote);
-    bubble.appendChild(quoted);
-    const content = document.createElement('div');
-    content.innerHTML = formatText(text);
-    bubble.appendChild(content);
-  } else {
-    bubble.innerHTML = formatText(text);
+  // 动作描写不放进气泡，单独作为页面上的小字提示
+  if (actions.length) {
+    const note = document.createElement('div');
+    note.className = 'action-line';
+    note.textContent = actions.join(' · ');
+    body.appendChild(note);
   }
-  body.appendChild(bubble);
+
+  if (display) {
+    const bubble = document.createElement('div');
+    bubble.className = 'bubble';
+    if (quote) {
+      const quoted = document.createElement('div');
+      quoted.className = 'quote-block';
+      quoted.innerHTML = formatText(quote);
+      bubble.appendChild(quoted);
+      const content = document.createElement('div');
+      content.innerHTML = formatText(display);
+      bubble.appendChild(content);
+    } else {
+      bubble.innerHTML = formatText(display);
+    }
+    body.appendChild(bubble);
+  }
+
+  if (audio) attachAudio(row, audio);
 
   row.appendChild(body);
   el.messages.appendChild(row);
@@ -434,7 +470,7 @@ async function loadMessages() {
       el.messages.appendChild(notice);
       continue;
     }
-    appendMessage(msg.role, msg.content, msg.id, msg.quote, msg.created_at);
+    appendMessage(msg.role, msg.content, msg.id, msg.quote, msg.created_at, msg.audio);
   }
   scrollBottom();
 }
@@ -486,6 +522,8 @@ async function sendMessage() {
         appendMessage('assistant', ev.text || '', ev.mid);
         gotMessage = true;
         resetIdle();
+      } else if (ev.type === 'audio') {
+        attachAudioByMid(ev.mid, ev.audio);
       } else if (ev.type === 'meta') {
         showMood(ev.mood);
         if (ev.memory) toast(`记住了：${ev.memory}`, 'memory', 4200);
@@ -576,6 +614,8 @@ async function regenerate() {
         }
         appendMessage('assistant', ev.text || '', ev.mid);
         resetIdle();
+      } else if (ev.type === 'audio') {
+        attachAudioByMid(ev.mid, ev.audio);
       } else if (ev.type === 'meta') {
         showMood(ev.mood);
         if (ev.memory) toast(`记住了：${ev.memory}`, 'memory', 4200);
@@ -656,14 +696,144 @@ async function resetBackground() {
   }
 }
 
+/* ---------------- 语音条 ---------------- */
+let voiceAudio = null;
+let voiceBtn = null;
+let previewAudio = null;
+
+function setVoicePlaying(btn, playing) {
+  if (!btn) return;
+  btn.classList.toggle('playing', playing);
+  const icon = btn.querySelector('.voice-icon');
+  if (icon) icon.textContent = playing ? '❚❚' : '▶';
+}
+
+function stopVoice() {
+  if (voiceAudio) {
+    voiceAudio.pause();
+    voiceAudio = null;
+  }
+  if (voiceBtn) {
+    setVoicePlaying(voiceBtn, false);
+    voiceBtn = null;
+  }
+}
+
+function playVoice(btn) {
+  const name = btn.dataset.audio;
+  if (!name) return;
+  if (voiceBtn === btn && voiceAudio && !voiceAudio.paused) {
+    stopVoice();
+    return;
+  }
+  stopVoice();
+  const audio = new Audio('/audio/' + name);
+  voiceAudio = audio;
+  voiceBtn = btn;
+  setVoicePlaying(btn, true);
+  audio.addEventListener('ended', () => {
+    if (voiceAudio === audio) stopVoice();
+  });
+  audio.addEventListener('error', () => {
+    if (voiceAudio === audio) stopVoice();
+    toast('语音加载失败', 'error', 3000);
+  });
+  audio.play().catch(() => stopVoice());
+}
+
+function attachAudio(row, name) {
+  if (!row || !name) return;
+  const bubble = row.querySelector('.bubble');
+  if (!bubble) return;
+  let btn = bubble.querySelector('.voice-play');
+  if (!btn) {
+    btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'voice-play';
+    btn.innerHTML = '<span class="voice-icon">▶</span><span class="voice-label">语音</span>';
+    btn.addEventListener('click', () => playVoice(btn));
+    bubble.appendChild(btn);
+  }
+  btn.dataset.audio = name;
+  scrollBottom();
+}
+
+function attachAudioByMid(mid, name) {
+  if (!mid || !name) return;
+  const row = el.messages.querySelector(`.msg[data-mid="${mid}"]`);
+  attachAudio(row, name);
+}
+
+function stopPreviewTts() {
+  if (previewAudio) {
+    previewAudio.pause();
+    previewAudio = null;
+  }
+  el.btnTtsStop.classList.add('hidden');
+}
+
+async function previewTts() {
+  stopPreviewTts();
+  el.btnTtsPreview.disabled = true;
+  try {
+    const data = await api('/api/tts/preview', { method: 'POST', body: { text: '' } });
+    const audio = new Audio('/audio/' + data.audio);
+    previewAudio = audio;
+    el.btnTtsStop.classList.remove('hidden');
+    audio.addEventListener('ended', stopPreviewTts);
+    audio.play().catch(() => stopPreviewTts());
+  } catch (err) {
+    toast(err.message || '试听失败', 'error', 5000);
+  } finally {
+    el.btnTtsPreview.disabled = false;
+  }
+}
+
 /* ---------------- 头像 ---------------- */
+function cropAvatar(file, size = 640) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const side = Math.min(img.width, img.height);
+      const sx = (img.width - side) / 2;
+      const sy = (img.height - side) / 2;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+      URL.revokeObjectURL(url);
+      canvas.toBlob((blob) => {
+        if (!blob) {
+          reject(new Error('头像处理失败'));
+          return;
+        }
+        resolve(new File([blob], 'avatar.png', { type: 'image/png' }));
+      }, 'image/png');
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('无法读取这张图片'));
+    };
+    img.src = url;
+  });
+}
+
 async function uploadAvatar(file) {
   if (file.size > 5 * 1024 * 1024) {
     toast('头像不能超过 5MB', 'error');
     return;
   }
+  let upload = file;
+  try {
+    upload = await cropAvatar(file);
+  } catch (_) {
+    upload = file;
+  }
   const form = new FormData();
-  form.append('avatar', file);
+  form.append('avatar', upload);
   try {
     const data = await api('/api/character/avatar', { method: 'POST', body: form });
     state.character = data.character;
@@ -709,6 +879,12 @@ function openSettingsModal() {
   el.setCharGreeting.value = char.greeting || '';
   el.setAccessPassword.value = '';
   el.setClearAccess.checked = false;
+  el.setTtsEnabled.checked = s.tts_enabled === '1';
+  el.setTtsKey.value = '';
+  el.setTtsKey.placeholder = s.has_tts_key ? '已保存，留空则不修改' : 'MiniMax API Key';
+  el.setClearTtsKey.checked = false;
+  el.setTtsRegion.value = s.tts_region || 'cn';
+  el.setTtsVoice.value = s.tts_voice || 'female-shaonv';
   setAvatar(el.setAvatarPreview, state.character);
   renderBgPreview();
   toggleProviderGroups();
@@ -732,6 +908,11 @@ async function saveSettings(event) {
     clear_api_key: el.setClearKey.checked,
     access_password: el.setAccessPassword.value.trim(),
     clear_access_password: el.setClearAccess.checked,
+    tts_enabled: el.setTtsEnabled.checked ? '1' : '0',
+    tts_region: el.setTtsRegion.value,
+    tts_voice: el.setTtsVoice.value,
+    tts_key: el.setTtsKey.value.trim(),
+    clear_tts_key: el.setClearTtsKey.checked,
   };
   const key = el.setApiKey.value.trim();
   if (key) payload.api_key = key;
@@ -1022,7 +1203,7 @@ async function runProactive() {
     const last = list[list.length - 1];
     const away = document.hidden || !document.hasFocus();
     for (const msg of list) {
-      appendMessage('assistant', msg.text, msg.mid);
+      appendMessage('assistant', msg.text, msg.mid, null, null, msg.audio);
       await sleep(700);
     }
     idleCount += 1;
@@ -1057,6 +1238,8 @@ function bindEvents() {
   $('btnTestNotify').addEventListener('click', previewNotifySound);
 
   el.btnCancelQuote.addEventListener('click', clearQuote);
+  el.btnTtsPreview.addEventListener('click', previewTts);
+  el.btnTtsStop.addEventListener('click', stopPreviewTts);
   el.loginForm.addEventListener('submit', submitLogin);
   document.addEventListener('click', closeMessageMenu);
   document.addEventListener('scroll', closeMessageMenu, true);

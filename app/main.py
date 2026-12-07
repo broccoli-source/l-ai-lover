@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Stre
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import db, llm, prompts
+from . import db, llm, prompts, tts
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 ALLOWED_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
@@ -27,6 +27,7 @@ db.init_db()
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 app.mount("/media", StaticFiles(directory=str(db.AVATAR_DIR)), name="media")
 app.mount("/backgrounds", StaticFiles(directory=str(db.BACKGROUND_DIR)), name="backgrounds")
+app.mount("/audio", StaticFiles(directory=str(db.AUDIO_DIR)), name="audio")
 
 
 # ---------------- 访问密码 ----------------
@@ -231,6 +232,19 @@ def split_reply(text: str, max_parts: int = 3) -> list[str]:
     return (parts or [text])[:max_parts]
 
 
+async def _make_audio(segments: list[str], settings: dict) -> list[str | None]:
+    """为多条消息并发生成语音，失败的位置返回 None。"""
+    if settings.get("tts_enabled", "0") != "1":
+        return [None] * len(segments)
+    names = [f"{uuid.uuid4().hex}.mp3" for _ in segments]
+    results = await asyncio.gather(
+        *[tts.synthesize(seg, db.AUDIO_DIR / name, settings)
+          for seg, name in zip(segments, names)],
+        return_exceptions=True,
+    )
+    return [name if result is True else None for name, result in zip(names, results)]
+
+
 async def _stream_reply(cid: int, char: dict, settings: dict, messages: list[dict],
                         user_text: str):
     """流式生成回复事件（typing / message / meta），聊天与重新生成共用。"""
@@ -249,6 +263,13 @@ async def _stream_reply(cid: int, char: dict, settings: dict, messages: list[dic
         mid = db.add_message(cid, "assistant", seg)
         sent.append((mid, seg))
         yield _sse({"type": "message", "mid": mid, "text": seg})
+
+    # 文字先到，语音随后补充到对应消息上
+    audios = await _make_audio([seg for _, seg in sent], settings)
+    for (mid, _), audio in zip(sent, audios):
+        if audio:
+            db.set_message_audio(mid, audio)
+            yield _sse({"type": "audio", "mid": mid, "audio": audio})
 
     full_reply = "\n".join(seg for _, seg in sent)
     meta = {"memory": "", "mood": ""}
@@ -366,10 +387,11 @@ async def api_proactive(cid: int):
         raise HTTPException(502, f"生成主动消息失败：{exc}")
 
     segments = split_reply(reply, max_parts=2)
+    audios = await _make_audio(segments, settings)
     out = []
-    for seg in segments:
-        mid = db.add_message(cid, "assistant", seg)
-        out.append({"mid": mid, "text": seg})
+    for seg, audio in zip(segments, audios):
+        mid = db.add_message(cid, "assistant", seg, audio=audio)
+        out.append({"mid": mid, "text": seg, "audio": audio})
     return {"messages": out}
 
 
@@ -405,11 +427,29 @@ async def api_clear_background():
     return {"ok": True}
 
 
+# ---------------- 语音条 ----------------
+class TtsPreviewIn(BaseModel):
+    text: str = ""
+
+
+@app.post("/api/tts/preview")
+async def api_tts_preview(payload: TtsPreviewIn):
+    settings = db.get_settings()
+    if not (settings.get("tts_key") or "").strip():
+        raise HTTPException(400, "请先填写 MiniMax API Key")
+    text = payload.text.strip() or "你好呀，今天过得怎么样？我一直在等你。"
+    name = f"{uuid.uuid4().hex}.mp3"
+    ok = await tts.synthesize(text, db.AUDIO_DIR / name, settings)
+    if not ok:
+        raise HTTPException(502, "语音合成失败，请检查 Key、服务区域和音色")
+    return {"audio": name}
+
+
 # ---------------- 设置 ----------------
 ALLOWED_SETTING_KEYS = {
     "provider", "api_base", "model", "ollama_base", "ollama_model", "temperature",
     "user_name", "user_call", "user_gender", "user_age",
-    "proactive_enabled",
+    "proactive_enabled", "tts_enabled", "tts_region", "tts_voice", "tts_model",
 }
 
 
@@ -430,6 +470,11 @@ async def api_get_settings():
         "user_age": s["user_age"],
         "chat_bg": s["chat_bg"],
         "proactive_enabled": s["proactive_enabled"],
+        "tts_enabled": s["tts_enabled"],
+        "tts_region": s["tts_region"],
+        "tts_voice": s["tts_voice"],
+        "tts_model": s["tts_model"],
+        "has_tts_key": bool(s.get("tts_key")),
         "has_access_password": bool(s.get("access_hash")),
     }
 
@@ -444,6 +489,11 @@ async def api_save_settings(payload: dict):
         updates["api_key"] = ""
     elif str(payload.get("api_key") or "").strip():
         updates["api_key"] = str(payload["api_key"]).strip()
+
+    if payload.get("clear_tts_key"):
+        updates["tts_key"] = ""
+    elif str(payload.get("tts_key") or "").strip():
+        updates["tts_key"] = str(payload["tts_key"]).strip()
 
     password_hash = ""
     password = str(payload.get("access_password") or "").strip()

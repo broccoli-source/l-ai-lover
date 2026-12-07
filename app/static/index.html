@@ -143,6 +143,39 @@
       </div>
 
       <div class="field-group">
+        <div class="group-title">语音条（MiniMax）</div>
+        <label class="check"><input type="checkbox" id="setTtsEnabled"> 给每条回复附带语音</label>
+        <label class="field">MiniMax API Key
+          <input id="setTtsKey" type="password" autocomplete="off" placeholder="MiniMax API Key">
+        </label>
+        <label class="check"><input type="checkbox" id="setClearTtsKey"> 清除已保存的 MiniMax Key</label>
+        <label class="field">服务区域
+          <select id="setTtsRegion">
+            <option value="cn">中国大陆 · api.minimaxi.com</option>
+            <option value="global">海外 · api.minimax.io</option>
+          </select>
+        </label>
+        <label class="field">音色
+          <select id="setTtsVoice">
+            <option value="female-shaonv">少女 · 清亮</option>
+            <option value="female-yujie">御姐 · 低柔</option>
+            <option value="female-chengshu">成熟女声</option>
+            <option value="female-tianmei">甜美</option>
+            <option value="male-qn-qingse">男声 · 青涩</option>
+            <option value="male-qn-jingying">男声 · 精英</option>
+            <option value="male-qn-badao">男声 · 低沉</option>
+            <option value="Japanese_IntellectualSenior">日语 · 知性前辈</option>
+            <option value="English_GracefulLady">英语 · 优雅女声</option>
+          </select>
+        </label>
+        <div class="tts-actions">
+          <button type="button" class="btn btn-ghost" id="btnTtsPreview">试听</button>
+          <button type="button" class="btn btn-ghost hidden" id="btnTtsStop">停止</button>
+        </div>
+        <p class="tip">语音在文字回复后生成；修改 Key / 音色后先点「保存设置」，再试听。</p>
+      </div>
+
+      <div class="field-group">
         <div class="group-title">访问密码</div>
         <label class="field">设置 / 修改访问密码
           <input id="setAccessPassword" type="password" autocomplete="new-password"
