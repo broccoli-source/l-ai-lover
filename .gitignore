@@ -1,0 +1,33 @@
+# ============ Python ============
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.venv/
+venv/
+
+# ============ 运行时数据（这些只存本机，不同步到云端）============
+data/app.db
+data/app.db-journal
+data/avatars/*
+data/backgrounds/*
+data/audio/*
+!data/.gitkeep
+
+# ============ IDE / OS ============
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# ============ 临时 & 上传 ============
+paste-files/
+*.log
+*.tmp
+*.zip
+*.tar.gz
+.env
+.env.local
+
+# ============ Docker ============
+.docker-build/

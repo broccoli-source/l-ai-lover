@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>L</title>
+<meta name="theme-color" content="#0b0912">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="L">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="/static/icon-192.png">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">L</div>
+      <div class="brand-text"><h1>L</h1><p>AI LOVER</p></div>
+    </div>
+    <div class="side-scroll">
+      <div class="side-title">专属恋人</div>
+      <div class="char-list" id="charList"></div>
+    </div>
+    <div class="side-actions">
+      <button class="btn btn-ghost" id="btnSettings">⚙ 设置</button>
+    </div>
+  </aside>
+
+  <main class="main" id="mainView">
+    <section class="chat-view">
+      <header class="chat-header">
+        <div class="avatar lg" id="headerAvatar" title="点击更换头像"></div>
+        <div class="head-info">
+          <div class="name-row">
+            <h2 id="headerName">L</h2>
+            <span class="mood-chip hidden" id="moodChip"></span>
+          </div>
+          <div class="status"><span class="status-dot"></span>在线 · 会记住你说过的话</div>
+        </div>
+        <div class="head-actions">
+          <button class="icon-btn" id="btnMemories" title="长期记忆">🧠</button>
+          <button class="icon-btn" id="btnTts" title="语音朗读">🔊</button>
+          <button class="icon-btn" id="btnClear" title="清空聊天">🧹</button>
+        </div>
+      </header>
+
+      <div class="messages" id="messages"></div>
+
+      <form class="composer" id="composer">
+        <textarea id="input" rows="1" placeholder="说点什么吧…（Enter 发送，Shift + Enter 换行）"></textarea>
+        <button type="submit" class="send" id="btnSend">发送</button>
+      </form>
+    </section>
+  </main>
+</div>
+
+<!-- 设置弹窗 -->
+<div class="modal hidden" id="settingsModal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3>设置</h3>
+      <button type="button" class="icon-btn" data-close="settingsModal">✕</button>
+    </div>
+    <form class="modal-body" id="settingsForm">
+      <div class="field-group">
+        <div class="group-title">角色形象</div>
+        <label class="avatar-picker compact">
+          <input type="file" id="setAvatarInput" accept="image/png,image/jpeg,image/webp,image/gif">
+          <div class="avatar xl" id="setAvatarPreview"></div>
+          <span class="hint">点击更换 L 的头像</span>
+        </label>
+      </div>
+
+      <div class="field-group">
+        <div class="group-title">聊天背景</div>
+        <div class="bg-preview" id="bgPreview"><span>默认渐变背景</span></div>
+        <div class="field-row">
+          <label class="btn btn-soft" style="text-align:center;">
+            上传背景
+            <input type="file" id="setBgInput" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+          </label>
+          <button type="button" class="btn btn-ghost" id="btnResetBg">恢复默认</button>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <div class="group-title">语音条</div>
+        <label class="field">L 的声音
+          <select id="setVoiceName">
+            <option value="zh-CN-YunxiNeural">云希 · 清朗青年男声</option>
+            <option value="zh-CN-YunyeNeural">云野 · 沉稳男声</option>
+            <option value="zh-CN-YunjianNeural">云健 · 低沉男声</option>
+            <option value="zh-CN-XiaoxiaoNeural">晓晓 · 女声</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="setVoiceEnabled"> 生成语音条（每条回复附带可播放语音）</label>
+        <p class="tip">语音由 edge-tts 在线合成，需要联网；关闭后不再生成，可节省时间。</p>
+      </div>
+
+      <div class="field-group">
+        <div class="group-title">聊天方式</div>
+        <label class="check"><input type="checkbox" id="setProactive"> 空闲几分钟后主动找你聊天</label>
+        <p class="tip">像真人一样，L 会在你离开一会儿后主动发消息；需要页面保持打开。</p>
+      </div>
+
+      <div class="field-group">
+        <div class="group-title">关于你</div>
+        <label class="field">你的名字 / 昵称
+          <input id="setUserName" maxlength="20" placeholder="例如：阿辰">
+        </label>
+        <label class="field">希望 L 怎么称呼你
+          <input id="setUserCall" maxlength="20" placeholder="留空则用名字，例如：阿辰、哥哥">
+        </label>
+        <div class="field-row">
+          <label class="field">性别
+            <select id="setUserGender">
+              <option value="">未设置</option>
+              <option value="男">男</option>
+              <option value="女">女</option>
+              <option value="其他">其他</option>
+              <option value="保密">保密</option>
+            </select>
+          </label>
+          <label class="field">年龄
+            <input id="setUserAge" type="number" min="1" max="120" placeholder="例如：22">
+          </label>
+        </div>
+      </div>
+
+      <label class="field">对话模型来源
+        <select id="setProvider">
+          <option value="openai">OpenAI 兼容接口（DeepSeek / 通义 / OpenAI…）</option>
+          <option value="ollama">本地 Ollama 模型</option>
+        </select>
+      </label>
+
+      <div id="openaiGroup" class="field-group">
+        <label class="field">接口地址
+          <input id="setApiBase" placeholder="https://api.deepseek.com/v1">
+        </label>
+        <label class="field">API Key
+          <input id="setApiKey" type="password" autocomplete="off" placeholder="sk-...">
+        </label>
+        <label class="field">模型名称
+          <input id="setModel" placeholder="deepseek-chat">
+        </label>
+        <label class="check"><input type="checkbox" id="setClearKey"> 清除已保存的 API Key</label>
+      </div>
+
+      <div id="ollamaGroup" class="field-group hidden">
+        <label class="field">Ollama 地址
+          <input id="setOllamaBase" placeholder="http://localhost:11434">
+        </label>
+        <label class="field">模型名称
+          <input id="setOllamaModel" placeholder="qwen2.5:7b">
+        </label>
+        <p class="tip">需要先在本机安装 Ollama 并执行：<code>ollama pull qwen2.5:7b</code></p>
+      </div>
+
+      <label class="field">语气温度（0 稳重 – 1.5 活泼）
+        <input id="setTemperature" type="number" min="0" max="1.5" step="0.1">
+      </label>
+
+      <div class="row-end">
+        <button type="submit" class="btn btn-primary">保存设置</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 记忆抽屉 -->
+<div class="overlay hidden" id="overlay"></div>
+<aside class="drawer hidden" id="memoryDrawer">
+  <div class="drawer-head">
+    <h3>🧠 长期记忆</h3>
+    <button class="icon-btn" id="btnCloseMemories">✕</button>
+  </div>
+  <p class="drawer-sub">L 会记住这些关于你的事，并影响之后的对话。</p>
+  <div class="memory-list" id="memoryList"></div>
+  <button class="btn btn-ghost" id="btnClearMemories">清空全部记忆</button>
+</aside>
+
+<div class="toasts" id="toasts"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

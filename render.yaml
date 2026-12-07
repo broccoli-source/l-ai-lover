@@ -1,0 +1,13 @@
+# Render 配置：https://render.com
+# 在 Render 新建 Blueprint → Connect GitHub → 选本仓库
+
+services:
+  - type: web
+    name: l-ai-lover
+    runtime: docker
+    dockerfilePath: Dockerfile
+    plan: free          # 或 standard
+    envVars:
+      - key: PORT
+        value: 10000    # Render 默认注入，写个兜底
+    # 持久化：在 Render 控制台手动添加 Disk，路径 /app/data，512MB 起

@@ -1,0 +1,14 @@
+# Railway 配置：https://railway.app
+# 在 Railway 新建 Project → Deploy from GitHub → 选本仓库
+# 然后在 Variables 里填好模型配置（见下方 env.example）
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+startCommand = "uvicorn app.main:app --host 0.0.0.0 --port $PORT"
+restartPolicyType = "ON_FAILURE"
+
+# 持久化：绑定 /app/data 到 Railway Volume
+# 在 Railway 项目里手动添加 Volume，路径填 /app/data
