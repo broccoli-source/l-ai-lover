@@ -1,14 +1,17 @@
 """L · AI 恋人 —— FastAPI 后端。"""
 import asyncio
+import hashlib
+import hmac
 import json
 import random
 import re
+import secrets
 import uuid
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -24,6 +27,68 @@ db.init_db()
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 app.mount("/media", StaticFiles(directory=str(db.AVATAR_DIR)), name="media")
 app.mount("/backgrounds", StaticFiles(directory=str(db.BACKGROUND_DIR)), name="backgrounds")
+
+
+# ---------------- 访问密码 ----------------
+AUTH_COOKIE = "l_auth"
+AUTH_MAX_AGE = 30 * 24 * 3600
+PUBLIC_PATHS = {"/", "/api/auth", "/api/login", "/favicon.ico"}
+
+
+def _hash_password(password: str, salt: str | None = None) -> str:
+    salt = salt or secrets.token_hex(8)
+    digest = hashlib.sha256((salt + password).encode("utf-8")).hexdigest()
+    return f"{salt}${digest}"
+
+
+def _check_password(password: str, stored: str) -> bool:
+    try:
+        salt, digest = stored.split("$", 1)
+    except ValueError:
+        return False
+    expected = hashlib.sha256((salt + password).encode("utf-8")).hexdigest()
+    return hmac.compare_digest(expected, digest)
+
+
+def _auth_token(stored: str) -> str:
+    return hmac.new(stored.encode("utf-8"), b"l-auth", hashlib.sha256).hexdigest()
+
+
+def _authed(request: Request, stored: str) -> bool:
+    return hmac.compare_digest(request.cookies.get(AUTH_COOKIE, ""), _auth_token(stored))
+
+
+@app.middleware("http")
+async def auth_guard(request: Request, call_next):
+    path = request.url.path
+    if path in PUBLIC_PATHS or path.startswith("/static/"):
+        return await call_next(request)
+    stored = db.get_settings().get("access_hash", "")
+    if stored and not _authed(request, stored):
+        if path.startswith("/api/"):
+            return JSONResponse({"detail": "需要访问密码"}, status_code=401)
+        return RedirectResponse("/", status_code=302)
+    return await call_next(request)
+
+
+@app.get("/api/auth")
+async def api_auth(request: Request):
+    stored = db.get_settings().get("access_hash", "")
+    return {"required": bool(stored), "ok": (not stored) or _authed(request, stored)}
+
+
+@app.post("/api/login")
+async def api_login(payload: dict):
+    stored = db.get_settings().get("access_hash", "")
+    if not stored:
+        return JSONResponse({"ok": True})
+    password = str(payload.get("password") or "")
+    if not _check_password(password, stored):
+        raise HTTPException(401, "密码错误")
+    resp = JSONResponse({"ok": True})
+    resp.set_cookie(AUTH_COOKIE, _auth_token(stored), max_age=AUTH_MAX_AGE,
+                    httponly=True, samesite="lax", path="/")
+    return resp
 
 
 # ---------------- 基础页面 ----------------
@@ -365,6 +430,7 @@ async def api_get_settings():
         "user_age": s["user_age"],
         "chat_bg": s["chat_bg"],
         "proactive_enabled": s["proactive_enabled"],
+        "has_access_password": bool(s.get("access_hash")),
     }
 
 
@@ -378,5 +444,20 @@ async def api_save_settings(payload: dict):
         updates["api_key"] = ""
     elif str(payload.get("api_key") or "").strip():
         updates["api_key"] = str(payload["api_key"]).strip()
+
+    password_hash = ""
+    password = str(payload.get("access_password") or "").strip()
+    if password:
+        password_hash = _hash_password(password)
+        updates["access_hash"] = password_hash
+    if payload.get("clear_access_password"):
+        updates["access_hash"] = ""
+        password_hash = ""
+
     db.save_settings(updates)
-    return {"ok": True}
+    resp = JSONResponse({"ok": True})
+    if password_hash:
+        # 设置密码后保持当前会话登录，避免立刻被踢出
+        resp.set_cookie(AUTH_COOKIE, _auth_token(password_hash), max_age=AUTH_MAX_AGE,
+                        httponly=True, samesite="lax", path="/")
+    return resp

@@ -142,6 +142,16 @@
         </div>
       </div>
 
+      <div class="field-group">
+        <div class="group-title">访问密码</div>
+        <label class="field">设置 / 修改访问密码
+          <input id="setAccessPassword" type="password" autocomplete="new-password"
+            placeholder="留空则不修改">
+        </label>
+        <label class="check"><input type="checkbox" id="setClearAccess"> 关闭访问密码（任何人都能访问）</label>
+        <p class="tip">设置后打开网站需先输入密码，登录状态会保持 30 天；手机上同样有效。</p>
+      </div>
+
       <label class="field">对话模型来源
         <select id="setProvider">
           <option value="openai">OpenAI 兼容接口（DeepSeek / 通义 / OpenAI…）</option>
@@ -196,6 +206,20 @@
 </aside>
 
 <div class="toasts" id="toasts"></div>
+
+<div class="login-gate hidden" id="loginGate">
+  <div class="login-card">
+    <div class="login-logo">L</div>
+    <h3>需要访问密码</h3>
+    <form id="loginForm">
+      <input id="loginPassword" type="password" placeholder="请输入访问密码"
+        autocomplete="current-password" required>
+      <button type="submit" class="btn btn-primary">进入</button>
+    </form>
+    <p class="login-hint" id="loginHint"></p>
+  </div>
+</div>
+
 <script src="/static/app.js"></script>
 </body>
 </html>

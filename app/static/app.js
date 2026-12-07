@@ -36,6 +36,12 @@ const el = {
   setCharName: $('setCharName'),
   setCharPersona: $('setCharPersona'),
   setCharGreeting: $('setCharGreeting'),
+  setAccessPassword: $('setAccessPassword'),
+  setClearAccess: $('setClearAccess'),
+  loginGate: $('loginGate'),
+  loginForm: $('loginForm'),
+  loginPassword: $('loginPassword'),
+  loginHint: $('loginHint'),
   setBgInput: $('setBgInput'),
   bgPreview: $('bgPreview'),
   setProactive: $('setProactive'),
@@ -61,6 +67,7 @@ async function api(path, options = {}) {
     if (opts.body && typeof opts.body !== 'string') opts.body = JSON.stringify(opts.body);
   }
   const res = await fetch(path, opts);
+  if (res.status === 401) showLoginGate();
   if (!res.ok) {
     let msg = `请求失败（${res.status}）`;
     try {
@@ -700,6 +707,8 @@ function openSettingsModal() {
   el.setCharName.value = char.name || '';
   el.setCharPersona.value = char.persona || '';
   el.setCharGreeting.value = char.greeting || '';
+  el.setAccessPassword.value = '';
+  el.setClearAccess.checked = false;
   setAvatar(el.setAvatarPreview, state.character);
   renderBgPreview();
   toggleProviderGroups();
@@ -721,6 +730,8 @@ async function saveSettings(event) {
     user_age: el.setUserAge.value.trim(),
     proactive_enabled: el.setProactive.checked ? '1' : '0',
     clear_api_key: el.setClearKey.checked,
+    access_password: el.setAccessPassword.value.trim(),
+    clear_access_password: el.setClearAccess.checked,
   };
   const key = el.setApiKey.value.trim();
   if (key) payload.api_key = key;
@@ -1046,6 +1057,7 @@ function bindEvents() {
   $('btnTestNotify').addEventListener('click', previewNotifySound);
 
   el.btnCancelQuote.addEventListener('click', clearQuote);
+  el.loginForm.addEventListener('submit', submitLogin);
   document.addEventListener('click', closeMessageMenu);
   document.addEventListener('scroll', closeMessageMenu, true);
   document.addEventListener('keydown', (ev) => {
@@ -1131,10 +1143,57 @@ function bindEvents() {
   }, { once: true });
 }
 
+/* ---------------- 访问密码 ---------------- */
+function showLoginGate() {
+  if (!el.loginGate) return;
+  el.loginGate.classList.remove('hidden');
+  if (el.loginPassword) el.loginPassword.focus();
+}
+
+function hideLoginGate() {
+  if (el.loginGate) el.loginGate.classList.add('hidden');
+}
+
+async function checkAuth() {
+  try {
+    const data = await api('/api/auth');
+    if (data.required && !data.ok) {
+      showLoginGate();
+      return false;
+    }
+  } catch (_) { /* 离线时交给后续请求处理 */ }
+  hideLoginGate();
+  return true;
+}
+
+async function submitLogin(event) {
+  event.preventDefault();
+  const password = (el.loginPassword.value || '').trim();
+  if (!password) return;
+  el.loginHint.textContent = '';
+  try {
+    const res = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+    if (!res.ok) {
+      el.loginHint.textContent = res.status === 401 ? '密码不对，再试一次' : `登录失败（${res.status}）`;
+      return;
+    }
+    window.location.reload();
+  } catch (_) {
+    el.loginHint.textContent = '网络异常，请稍后重试';
+  }
+}
+
 /* ---------------- 启动 ---------------- */
 async function init() {
   bindEvents();
   updateTitleIndicator();
+
+  const authed = await checkAuth();
+  if (!authed) return;
 
   try {
     await loadSettings();

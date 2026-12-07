@@ -526,6 +526,73 @@ body {
 
 .msg-menu button.danger { color: var(--danger); }
 
+/* ---------- 访问密码 ---------- */
+.login-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(11, 9, 18, 0.92);
+  backdrop-filter: blur(18px);
+}
+
+.login-card {
+  width: min(360px, 100%);
+  padding: 32px 28px;
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  background: rgba(26, 21, 38, 0.92);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+  text-align: center;
+}
+
+.login-logo {
+  width: 64px;
+  height: 64px;
+  margin: 0 auto 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 20px;
+  background: var(--grad);
+  color: #fff;
+  font-size: 28px;
+  font-weight: 700;
+  box-shadow: 0 12px 30px rgba(161, 92, 255, 0.35);
+}
+
+.login-card h3 {
+  margin: 0 0 20px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.login-card input {
+  width: 100%;
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+  font-size: 14px;
+  outline: none;
+}
+
+.login-card input:focus { border-color: rgba(190, 150, 255, 0.6); }
+
+.login-card .btn { width: 100%; }
+
+.login-hint {
+  min-height: 18px;
+  margin: 12px 0 0;
+  color: var(--danger);
+  font-size: 12.5px;
+}
+
 .typing .bubble {
   display: flex;
   align-items: center;
