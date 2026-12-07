@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import db, llm, prompts, tts
+from . import db, llm, prompts
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 ALLOWED_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
@@ -24,7 +24,6 @@ db.init_db()
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 app.mount("/media", StaticFiles(directory=str(db.AVATAR_DIR)), name="media")
 app.mount("/backgrounds", StaticFiles(directory=str(db.BACKGROUND_DIR)), name="backgrounds")
-app.mount("/audio", StaticFiles(directory=str(db.AUDIO_DIR)), name="audio")
 
 
 # ---------------- 基础页面 ----------------
@@ -35,6 +34,7 @@ async def index():
 
 class ChatIn(BaseModel):
     text: str
+    quote: str = ""
 
 
 def _save_image(upload: UploadFile, data: bytes, directory: Path) -> str:
@@ -77,6 +77,22 @@ async def api_messages(cid: int):
 @app.delete("/api/characters/{cid}/messages")
 async def api_clear_messages(cid: int):
     db.clear_messages(cid)
+    return {"ok": True}
+
+
+@app.post("/api/characters/{cid}/messages/{mid}/recall")
+async def api_recall_message(cid: int, mid: int):
+    """撤回自己发出的某条消息（微信式）。"""
+    if not db.recall_message(cid, mid):
+        raise HTTPException(404, "只能撤回自己发出的消息")
+    return {"ok": True}
+
+
+@app.delete("/api/characters/{cid}/messages/{mid}")
+async def api_delete_message(cid: int, mid: int):
+    """删除某条消息（本地删除）。"""
+    if not db.delete_message(cid, mid):
+        raise HTTPException(404, "消息不存在")
     return {"ok": True}
 
 
@@ -129,18 +145,46 @@ def split_reply(text: str, max_parts: int = 3) -> list[str]:
     return (parts or [text])[:max_parts]
 
 
-async def _make_audio(segments: list[str], settings: dict) -> list[str | None]:
-    """并发为多条消息生成语音，失败的位置返回 None。"""
-    if settings.get("voice_enabled", "1") != "1":
-        return [None] * len(segments)
-    voice = settings.get("voice_name") or "zh-CN-YunxiNeural"
-    names = [f"{uuid.uuid4().hex}.mp3" for _ in segments]
-    results = await asyncio.gather(
-        *[tts.synthesize(seg, voice, db.AUDIO_DIR / name)
-          for seg, name in zip(segments, names)],
-        return_exceptions=True,
+async def _stream_reply(cid: int, char: dict, settings: dict, messages: list[dict],
+                        user_text: str):
+    """流式生成回复事件（typing / message / meta），聊天与重新生成共用。"""
+    yield _sse({"type": "typing"})
+    # 模拟真人读消息 / 思考的停顿，避免秒回
+    await asyncio.sleep(random.uniform(0.4, 1.0))
+
+    reply = (await llm.complete(settings, messages)).strip()
+    segments = split_reply(reply)
+
+    sent: list[tuple[int, str]] = []
+    for index, seg in enumerate(segments):
+        if index > 0:
+            yield _sse({"type": "typing"})
+        await asyncio.sleep(random.uniform(0.5, 1.2))
+        mid = db.add_message(cid, "assistant", seg)
+        sent.append((mid, seg))
+        yield _sse({"type": "message", "mid": mid, "text": seg})
+
+    full_reply = "\n".join(seg for _, seg in sent)
+    meta = {"memory": "", "mood": ""}
+    try:
+        meta = await _analyze(settings, char, user_text, full_reply)
+    except Exception:
+        pass
+
+    memory_added = ""
+    if meta["memory"]:
+        db.add_memory(cid, meta["memory"])
+        memory_added = meta["memory"]
+
+    yield _sse({"type": "meta", "mood": meta["mood"], "memory": memory_added})
+
+
+def _sse_response(stream) -> StreamingResponse:
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
-    return [name if result is True else None for name, result in zip(names, results)]
 
 
 @app.post("/api/characters/{cid}/chat")
@@ -151,70 +195,59 @@ async def api_chat(cid: int, payload: ChatIn):
     text = payload.text.strip()
     if not text:
         raise HTTPException(400, "消息不能为空")
+    quote = payload.quote.strip()[:300]
 
     settings = db.get_settings()
     memories = db.list_memories(cid, limit=30)
 
-    db.add_message(cid, "user", text)
+    user_mid = db.add_message(cid, "user", text, quote)
     history = db.get_messages(cid, limit=40)
 
     messages = [{"role": "system",
                  "content": prompts.build_system_prompt(char, memories, settings)}]
-    messages += [{"role": m["role"], "content": m["content"]} for m in history]
+    messages += [{"role": m["role"], "content": m["content"]}
+                 for m in history if not m["recalled"]]
 
     async def stream():
         try:
-            yield _sse({"type": "start"})
-            yield _sse({"type": "typing"})
-            # 模拟真人读消息 / 思考的停顿，避免秒回
-            await asyncio.sleep(random.uniform(0.4, 1.0))
-
-            reply = (await llm.complete(settings, messages)).strip()
-            segments = split_reply(reply)
-
-            sent: list[tuple[int, str]] = []
-            for index, seg in enumerate(segments):
-                if index > 0:
-                    yield _sse({"type": "typing"})
-                await asyncio.sleep(random.uniform(0.5, 1.2))
-                mid = db.add_message(cid, "assistant", seg)
-                sent.append((mid, seg))
-                yield _sse({"type": "message", "mid": mid, "text": seg})
-
-            # 文字先到，语音随后补充到对应消息上
-            audios = await _make_audio([seg for _, seg in sent], settings)
-            last_index = len(sent) - 1
-            for index, ((mid, _), audio) in enumerate(zip(sent, audios)):
-                if audio:
-                    db.update_message_audio(mid, audio)
-                    yield _sse({"type": "audio", "mid": mid, "audio": audio,
-                                "last": index == last_index})
-
-            full_reply = "\n".join(seg for _, seg in sent)
-            meta = {"memory": "", "mood": ""}
-            try:
-                meta = await _analyze(settings, char, text, full_reply)
-            except Exception:
-                pass
-
-            memory_added = ""
-            if meta["memory"]:
-                db.add_memory(cid, meta["memory"])
-                memory_added = meta["memory"]
-
-            yield _sse({
-                "type": "meta",
-                "mood": meta["mood"],
-                "memory": memory_added,
-            })
+            yield _sse({"type": "start", "mid": user_mid})
+            async for event in _stream_reply(cid, char, settings, messages, text):
+                yield event
         except Exception as exc:
             yield _sse({"type": "error", "message": str(exc)})
 
-    return StreamingResponse(
-        stream(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return _sse_response(stream)
+
+
+@app.post("/api/characters/{cid}/regenerate")
+async def api_regenerate(cid: int):
+    """删除最后一条回复并重新生成。"""
+    char = db.get_character(cid)
+    if not char:
+        raise HTTPException(404, "角色不存在")
+
+    if db.delete_trailing_assistants(cid) == 0:
+        raise HTTPException(400, "没有可重新生成的消息")
+
+    settings = db.get_settings()
+    memories = db.list_memories(cid, limit=30)
+    history = db.get_messages(cid, limit=40)
+    last_user = next((m["content"] for m in reversed(history)
+                      if m["role"] == "user" and not m["recalled"]), "")
+
+    messages = [{"role": "system",
+                 "content": prompts.build_system_prompt(char, memories, settings)}]
+    messages += [{"role": m["role"], "content": m["content"]}
+                 for m in history if not m["recalled"]]
+
+    async def stream():
+        try:
+            async for event in _stream_reply(cid, char, settings, messages, last_user):
+                yield event
+        except Exception as exc:
+            yield _sse({"type": "error", "message": str(exc)})
+
+    return _sse_response(stream)
 
 
 @app.post("/api/characters/{cid}/proactive")
@@ -237,7 +270,8 @@ async def api_proactive(cid: int):
     memories = db.list_memories(cid, limit=30)
     messages = [{"role": "system",
                  "content": prompts.build_system_prompt(char, memories, settings)}]
-    messages += [{"role": m["role"], "content": m["content"]} for m in history]
+    messages += [{"role": m["role"], "content": m["content"]}
+                 for m in history if not m["recalled"]]
     messages.append({"role": "system", "content": prompts.proactive_instruction()})
 
     try:
@@ -246,11 +280,10 @@ async def api_proactive(cid: int):
         raise HTTPException(502, f"生成主动消息失败：{exc}")
 
     segments = split_reply(reply, max_parts=2)
-    audios = await _make_audio(segments, settings)
     out = []
-    for seg, audio in zip(segments, audios):
-        mid = db.add_message(cid, "assistant", seg, audio)
-        out.append({"mid": mid, "text": seg, "audio": audio})
+    for seg in segments:
+        mid = db.add_message(cid, "assistant", seg)
+        out.append({"mid": mid, "text": seg})
     return {"messages": out}
 
 
@@ -289,7 +322,7 @@ async def api_clear_background():
 # ---------------- 设置 ----------------
 ALLOWED_SETTING_KEYS = {
     "provider", "api_base", "model", "ollama_base", "ollama_model", "temperature",
-    "user_name", "user_call", "user_gender", "user_age", "voice_name", "voice_enabled",
+    "user_name", "user_call", "user_gender", "user_age",
     "proactive_enabled",
 }
 
@@ -310,8 +343,6 @@ async def api_get_settings():
         "user_gender": s["user_gender"],
         "user_age": s["user_age"],
         "chat_bg": s["chat_bg"],
-        "voice_name": s["voice_name"],
-        "voice_enabled": s["voice_enabled"],
         "proactive_enabled": s["proactive_enabled"],
     }
 

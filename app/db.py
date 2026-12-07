@@ -10,13 +10,11 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("DATA_DIR") or BASE_DIR / "data")
 AVATAR_DIR = DATA_DIR / "avatars"
 BACKGROUND_DIR = DATA_DIR / "backgrounds"
-AUDIO_DIR = DATA_DIR / "audio"
 DB_PATH = DATA_DIR / "app.db"
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 AVATAR_DIR.mkdir(parents=True, exist_ok=True)
 BACKGROUND_DIR.mkdir(parents=True, exist_ok=True)
-AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS characters (
@@ -33,7 +31,8 @@ CREATE TABLE IF NOT EXISTS messages (
     character_id INTEGER NOT NULL,
     role TEXT NOT NULL,
     content TEXT NOT NULL,
-    audio TEXT,
+    quote TEXT,
+    recalled INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS memories (
@@ -63,8 +62,6 @@ DEFAULT_SETTINGS = {
     "user_gender": "",
     "user_age": "",
     "chat_bg": "",                     # 聊天背景图片文件名
-    "voice_name": "zh-CN-YunxiNeural", # 语音条音色
-    "voice_enabled": "1",              # 是否生成语音条
     "proactive_enabled": "1",          # 是否允许主动发消息
 }
 
@@ -103,8 +100,10 @@ def init_db() -> None:
         conn.executescript(SCHEMA)
         # 兼容旧数据库：补充语音字段
         columns = [r["name"] for r in conn.execute("PRAGMA table_info(messages)").fetchall()]
-        if "audio" not in columns:
-            conn.execute("ALTER TABLE messages ADD COLUMN audio TEXT")
+        if "recalled" not in columns:
+            conn.execute("ALTER TABLE messages ADD COLUMN recalled INTEGER NOT NULL DEFAULT 0")
+        if "quote" not in columns:
+            conn.execute("ALTER TABLE messages ADD COLUMN quote TEXT")
         count = conn.execute("SELECT COUNT(*) AS c FROM characters").fetchone()["c"]
         if count == 0:
             cur = conn.execute(
@@ -141,24 +140,52 @@ def set_avatar(cid: int, avatar: str) -> None:
 
 
 # ---------- 消息 ----------
-def add_message(cid: int, role: str, content: str, audio: str | None = None) -> int:
+def add_message(cid: int, role: str, content: str, quote: str | None = None) -> int:
     with db() as conn:
         cur = conn.execute(
-            "INSERT INTO messages(character_id, role, content, audio, created_at) VALUES(?,?,?,?,?)",
-            (cid, role, content, audio, now()),
+            "INSERT INTO messages(character_id, role, content, quote, recalled, created_at)"
+            " VALUES(?,?,?,?,0,?)",
+            (cid, role, content, quote or None, now()),
         )
     return cur.lastrowid
 
 
-def update_message_audio(mid: int, audio: str) -> None:
+def recall_message(cid: int, mid: int) -> bool:
+    """撤回自己发的消息：保留占位记录，清空内容。"""
     with db() as conn:
-        conn.execute("UPDATE messages SET audio = ? WHERE id = ?", (audio, mid))
+        cur = conn.execute(
+            "UPDATE messages SET recalled = 1, content = '', quote = NULL"
+            " WHERE id = ? AND character_id = ? AND role = 'user' AND recalled = 0",
+            (mid, cid),
+        )
+        return cur.rowcount > 0
+
+
+def delete_message(cid: int, mid: int) -> bool:
+    """删除任意一条消息（本地删除，不进模型上下文）。"""
+    with db() as conn:
+        cur = conn.execute(
+            "DELETE FROM messages WHERE id = ? AND character_id = ?", (mid, cid)
+        )
+        return cur.rowcount > 0
+
+
+def delete_trailing_assistants(cid: int) -> int:
+    """删除最后一条用户消息之后的所有回复，用于重新生成。"""
+    with db() as conn:
+        cur = conn.execute(
+            "DELETE FROM messages WHERE character_id = ? AND role = 'assistant' AND id > ("
+            " SELECT COALESCE(MAX(id), 0) FROM messages"
+            " WHERE character_id = ? AND role = 'user')",
+            (cid, cid),
+        )
+        return cur.rowcount
 
 
 def get_messages(cid: int, limit: int = 40) -> list[dict]:
     with db() as conn:
         rows = conn.execute(
-            "SELECT id, role, content, audio, created_at FROM messages"
+            "SELECT id, role, content, quote, recalled, created_at FROM messages"
             " WHERE character_id = ? ORDER BY id DESC LIMIT ?",
             (cid, limit),
         ).fetchall()
@@ -214,8 +241,6 @@ ENV_FALLBACK = {
     "ollama_base":       "OLLAMA_BASE",
     "ollama_model":      "OLLAMA_MODEL",
     "temperature":       "TEMPERATURE",
-    "voice_name":        "VOICE_NAME",
-    "voice_enabled":     "VOICE_ENABLED",
     "proactive_enabled": "PROACTIVE_ENABLED",
 }
 

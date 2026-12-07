@@ -11,7 +11,6 @@ const el = {
   input: $('input'),
   composer: $('composer'),
   btnSend: $('btnSend'),
-  btnTts: $('btnTts'),
   overlay: $('overlay'),
   memoryDrawer: $('memoryDrawer'),
   memoryList: $('memoryList'),
@@ -36,16 +35,19 @@ const el = {
   setAvatarPreview: $('setAvatarPreview'),
   setBgInput: $('setBgInput'),
   bgPreview: $('bgPreview'),
-  setVoiceName: $('setVoiceName'),
-  setVoiceEnabled: $('setVoiceEnabled'),
   setProactive: $('setProactive'),
+  setNotify: $('setNotify'),
+  quoteBar: $('quoteBar'),
+  quoteText: $('quoteText'),
+  quoteLabel: $('quoteLabel'),
+  btnCancelQuote: $('btnCancelQuote'),
 };
 
 const state = {
   character: null,
   settings: null,
   streaming: false,
-  ttsOn: localStorage.getItem('l_tts') !== '0',
+  quote: null,
 };
 
 /* ---------------- 通用工具 ---------------- */
@@ -171,74 +173,44 @@ async function loadCharacter() {
 }
 
 /* ---------------- 消息 ---------------- */
-let currentAudio = null;
+let lastMsgTime = 0;
 
-function formatDuration(seconds) {
-  if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
-  const m = Math.floor(seconds / 60);
-  const s = Math.floor(seconds % 60);
-  return `${m}:${String(s).padStart(2, '0')}`;
+function messageTimestamp(value) {
+  if (!value) return Date.now();
+  const ts = new Date(String(value).replace(' ', 'T')).getTime();
+  return Number.isNaN(ts) ? Date.now() : ts;
 }
 
-function createVoiceBar(audioName) {
-  const bar = document.createElement('div');
-  bar.className = 'voice-bar';
-
-  const play = document.createElement('span');
-  play.className = 'voice-play';
-  play.textContent = '▶';
-
-  const wave = document.createElement('div');
-  wave.className = 'voice-wave';
-  for (let i = 0; i < 12; i += 1) wave.appendChild(document.createElement('i'));
-
-  const dur = document.createElement('span');
-  dur.className = 'voice-dur';
-  dur.textContent = '0:00';
-
-  bar.append(play, wave, dur);
-
-  const audio = new Audio('/audio/' + audioName);
-  audio.preload = 'metadata';
-  bar._audio = audio;
-  bar._btn = play;
-
-  audio.addEventListener('loadedmetadata', () => {
-    dur.textContent = formatDuration(audio.duration);
-  });
-  audio.addEventListener('pause', () => {
-    bar.classList.remove('playing');
-    play.textContent = '▶';
-  });
-  audio.addEventListener('ended', () => {
-    bar.classList.remove('playing');
-    play.textContent = '▶';
-    audio.currentTime = 0;
-  });
-  bar.addEventListener('click', () => playVoice(bar));
-
-  return bar;
+function formatDivider(ts) {
+  const d = new Date(ts);
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (d.toDateString() === now.toDateString()) return hm;
+  const year = d.getFullYear() === now.getFullYear() ? '' : `${d.getFullYear()}年`;
+  return `${year}${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
 }
 
-function playVoice(bar) {
-  const audio = bar._audio;
-  const btn = bar._btn;
-  if (!audio) return;
-  if (currentAudio && currentAudio !== audio) currentAudio.pause();
-  if (!audio.paused) {
-    audio.pause();
+/* 两条消息间隔超过 5 分钟时插入时间分隔（微信式） */
+function maybeTimeDivider(timeValue) {
+  const ts = messageTimestamp(timeValue);
+  if (lastMsgTime && ts - lastMsgTime < 5 * 60 * 1000) {
+    lastMsgTime = ts;
     return;
   }
-  audio.play().then(() => {
-    currentAudio = audio;
-    bar.classList.add('playing');
-    btn.textContent = '⏸';
-  }).catch(() => { /* 浏览器可能拦截自动播放，用户再点一次即可 */ });
+  const div = document.createElement('div');
+  div.className = 'day-divider';
+  div.textContent = formatDivider(ts);
+  el.messages.appendChild(div);
+  lastMsgTime = ts;
 }
 
-function appendMessage(role, text, audio = null, mid = null) {
+function appendMessage(role, text, mid = null, quote = null, timeValue = null) {
+  maybeTimeDivider(timeValue);
   const row = document.createElement('div');
   row.className = 'msg ' + role;
+  row.dataset.role = role;
+  row.dataset.text = text || '';
   if (mid) row.dataset.mid = String(mid);
   if (role === 'assistant') {
     row.appendChild(makeAvatar(state.character, 'sm'));
@@ -248,17 +220,166 @@ function appendMessage(role, text, audio = null, mid = null) {
 
   const bubble = document.createElement('div');
   bubble.className = 'bubble';
-  bubble.innerHTML = formatText(text);
-  body.appendChild(bubble);
-
-  if (role === 'assistant' && audio) {
-    body.appendChild(createVoiceBar(audio));
+  if (quote) {
+    const quoted = document.createElement('div');
+    quoted.className = 'quote-block';
+    quoted.innerHTML = formatText(quote);
+    bubble.appendChild(quoted);
+    const content = document.createElement('div');
+    content.innerHTML = formatText(text);
+    bubble.appendChild(content);
+  } else {
+    bubble.innerHTML = formatText(text);
   }
+  body.appendChild(bubble);
 
   row.appendChild(body);
   el.messages.appendChild(row);
+  bindMessageMenu(row);
   scrollBottom();
-  return bubble;
+  return row;
+}
+
+/* ---------------- 消息菜单：复制 / 引用 / 撤回 / 删除 / 重新生成 ---------------- */
+let activeMenu = null;
+
+function closeMessageMenu() {
+  if (activeMenu) {
+    activeMenu.remove();
+    activeMenu = null;
+  }
+}
+
+function lastMessageRow() {
+  const rows = el.messages.querySelectorAll('.msg');
+  return rows.length ? rows[rows.length - 1] : null;
+}
+
+function bindMessageMenu(row) {
+  row.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    openMessageMenu(row, ev.clientX, ev.clientY);
+  });
+  let timer = null;
+  const cancel = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  row.addEventListener('touchstart', (ev) => {
+    cancel();
+    const touch = ev.touches[0];
+    if (!touch) return;
+    timer = setTimeout(() => openMessageMenu(row, touch.clientX, touch.clientY), 550);
+  }, { passive: true });
+  row.addEventListener('touchend', cancel);
+  row.addEventListener('touchmove', cancel);
+  row.addEventListener('touchcancel', cancel);
+}
+
+function openMessageMenu(row, x, y) {
+  closeMessageMenu();
+  const mid = row.dataset.mid;
+  if (!mid || row.classList.contains('typing')) return;
+  const role = row.dataset.role;
+  const text = row.dataset.text || '';
+
+  const items = [];
+  if (text) items.push(['复制', () => copyText(text)]);
+  if (text) items.push(['引用', () => startQuote(role, text)]);
+  if (role === 'assistant' && row === lastMessageRow() && !state.streaming) {
+    items.push(['重新生成', regenerate]);
+  }
+  if (role === 'user') items.push(['撤回', () => recallMessage(row), true]);
+  items.push(['删除', () => deleteMessage(row), true]);
+
+  const menu = document.createElement('div');
+  menu.className = 'msg-menu';
+  for (const [label, action, danger] of items) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = label;
+    if (danger) btn.className = 'danger';
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      closeMessageMenu();
+      action();
+    });
+    menu.appendChild(btn);
+  }
+  document.body.appendChild(menu);
+  const rect = menu.getBoundingClientRect();
+  const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+  const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+  activeMenu = menu;
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (_) {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    document.execCommand('copy');
+    area.remove();
+  }
+  toast('已复制');
+}
+
+function startQuote(role, text) {
+  state.quote = { role, text };
+  renderQuoteBar();
+  el.input.focus();
+}
+
+function renderQuoteBar() {
+  if (!state.quote) {
+    el.quoteBar.classList.add('hidden');
+    return;
+  }
+  const who = state.quote.role === 'user' ? '你' : (state.character?.name || 'L');
+  el.quoteLabel.textContent = `引用 ${who}`;
+  const text = state.quote.text;
+  el.quoteText.textContent = text.length > 60 ? `${text.slice(0, 60)}…` : text;
+  el.quoteBar.classList.remove('hidden');
+}
+
+function clearQuote() {
+  state.quote = null;
+  renderQuoteBar();
+}
+
+async function recallMessage(row) {
+  const mid = row.dataset.mid;
+  if (!mid || !state.character || !row.isConnected) return;
+  try {
+    await api(`/api/characters/${state.character.id}/messages/${mid}/recall`, { method: 'POST' });
+    const notice = document.createElement('div');
+    notice.className = 'notice';
+    notice.textContent = '你撤回了一条消息';
+    row.replaceWith(notice);
+  } catch (err) {
+    toast(err.message || '撤回失败', 'error');
+  }
+}
+
+async function deleteMessage(row) {
+  const mid = row.dataset.mid;
+  if (!mid || !state.character) return;
+  if (!window.confirm('删除这条消息？')) return;
+  try {
+    await api(`/api/characters/${state.character.id}/messages/${mid}`, { method: 'DELETE' });
+    row.remove();
+  } catch (err) {
+    toast(err.message || '删除失败', 'error');
+  }
 }
 
 function appendNotice(text, type = '') {
@@ -290,12 +411,20 @@ async function loadMessages() {
   if (!state.character) return;
   const data = await api(`/api/characters/${state.character.id}/messages`);
   el.messages.innerHTML = '';
+  lastMsgTime = 0;
   if (!data.messages || !data.messages.length) {
     appendNotice('还没有聊天记录，说句话开始吧～');
     return;
   }
   for (const msg of data.messages) {
-    appendMessage(msg.role, msg.content, msg.audio, msg.id);
+    if (msg.recalled) {
+      const notice = document.createElement('div');
+      notice.className = 'notice';
+      notice.textContent = msg.role === 'user' ? '你撤回了一条消息' : '对方撤回了一条消息';
+      el.messages.appendChild(notice);
+      continue;
+    }
+    appendMessage(msg.role, msg.content, msg.id, msg.quote, msg.created_at);
   }
   scrollBottom();
 }
@@ -304,11 +433,14 @@ async function loadMessages() {
 async function sendMessage() {
   const text = el.input.value.trim();
   if (!text || state.streaming || !state.character) return;
+  const quote = state.quote ? state.quote.text : '';
 
   el.input.value = '';
   autoResize();
+  clearUnread();
+  clearQuote();
   el.messages.querySelector('.notice')?.remove();
-  appendMessage('user', text);
+  const userRow = appendMessage('user', text, null, quote || null);
   resetIdle();
 
   state.streaming = true;
@@ -320,7 +452,7 @@ async function sendMessage() {
     const res = await fetch(`/api/characters/${state.character.id}/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({ text, quote }),
     });
     if (!res.ok) {
       let msg = `请求失败（${res.status}）`;
@@ -331,32 +463,19 @@ async function sendMessage() {
       throw new Error(msg);
     }
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    let buffer = '';
-
-    const handleEvent = (ev) => {
-      if (ev.type === 'typing') {
+    await consumeSSE(res, (ev) => {
+      if (ev.type === 'start') {
+        if (ev.mid && userRow) userRow.dataset.mid = String(ev.mid);
+      } else if (ev.type === 'typing') {
         if (!typing) typing = showTyping();
       } else if (ev.type === 'message') {
         if (typing) {
           typing.remove();
           typing = null;
         }
-        appendMessage('assistant', ev.text || '', null, ev.mid);
+        appendMessage('assistant', ev.text || '', ev.mid);
         gotMessage = true;
         resetIdle();
-      } else if (ev.type === 'audio') {
-        const row = el.messages.querySelector(`.msg[data-mid="${ev.mid}"]`);
-        if (row) {
-          const body = row.querySelector('.msg-body');
-          if (body && !body.querySelector('.voice-bar')) {
-            const bar = createVoiceBar(ev.audio);
-            body.appendChild(bar);
-            scrollBottom();
-            if (ev.last && state.ttsOn) playVoice(bar);
-          }
-        }
       } else if (ev.type === 'meta') {
         showMood(ev.mood);
         if (ev.memory) toast(`记住了：${ev.memory}`, 'memory', 4200);
@@ -364,32 +483,7 @@ async function sendMessage() {
       } else if (ev.type === 'error') {
         throw new Error(ev.message || '模型调用失败');
       }
-    };
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let idx = buffer.indexOf('\n\n');
-      while (idx !== -1) {
-        const raw = buffer.slice(0, idx);
-        buffer = buffer.slice(idx + 2);
-        for (const line of raw.split('\n')) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith('data:')) continue;
-          const payload = trimmed.slice(5).trim();
-          if (!payload) continue;
-          let ev;
-          try {
-            ev = JSON.parse(payload);
-          } catch (_) {
-            continue;
-          }
-          handleEvent(ev);
-        }
-        idx = buffer.indexOf('\n\n');
-      }
-    }
+    });
   } catch (err) {
     if (typing) typing.remove();
     if (!gotMessage) appendNotice('⚠️ ' + (err.message || '发送失败'), 'error');
@@ -402,11 +496,92 @@ async function sendMessage() {
   }
 }
 
-/* ---------------- 语音自动播放 ---------------- */
-function applyTtsButton() {
-  el.btnTts.classList.toggle('active', state.ttsOn);
-  el.btnTts.title = state.ttsOn ? '语音自动播放：开' : '语音自动播放：关';
-  el.btnTts.textContent = state.ttsOn ? '🔊' : '🔈';
+/* 读取后端 SSE 事件流 */
+async function consumeSSE(res, handleEvent) {
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let idx = buffer.indexOf('\n\n');
+    while (idx !== -1) {
+      const raw = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      for (const line of raw.split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        const payload = trimmed.slice(5).trim();
+        if (!payload) continue;
+        let ev;
+        try {
+          ev = JSON.parse(payload);
+        } catch (_) {
+          continue;
+        }
+        handleEvent(ev);
+      }
+      idx = buffer.indexOf('\n\n');
+    }
+  }
+}
+
+/* 重新生成最后一条回复 */
+async function regenerate() {
+  if (state.streaming || !state.character) return;
+  const rows = Array.from(el.messages.querySelectorAll('.msg'));
+  let lastUser = -1;
+  rows.forEach((row, index) => {
+    if (row.classList.contains('user')) lastUser = index;
+  });
+  if (lastUser === -1) return;
+
+  rows.slice(lastUser + 1).forEach((row) => row.remove());
+
+  state.streaming = true;
+  el.btnSend.disabled = true;
+  let typing = showTyping();
+
+  try {
+    const res = await fetch(`/api/characters/${state.character.id}/regenerate`, {
+      method: 'POST',
+    });
+    if (!res.ok) {
+      let msg = `请求失败（${res.status}）`;
+      try {
+        const data = await res.json();
+        if (data.detail) msg = data.detail;
+      } catch (_) { /* ignore */ }
+      throw new Error(msg);
+    }
+
+    await consumeSSE(res, (ev) => {
+      if (ev.type === 'typing') {
+        if (!typing) typing = showTyping();
+      } else if (ev.type === 'message') {
+        if (typing) {
+          typing.remove();
+          typing = null;
+        }
+        appendMessage('assistant', ev.text || '', ev.mid);
+        resetIdle();
+      } else if (ev.type === 'meta') {
+        showMood(ev.mood);
+        if (ev.memory) toast(`记住了：${ev.memory}`, 'memory', 4200);
+        if (!el.memoryDrawer.classList.contains('hidden')) refreshMemories();
+      } else if (ev.type === 'error') {
+        throw new Error(ev.message || '重新生成失败');
+      }
+    });
+  } catch (err) {
+    if (typing) typing.remove();
+    toast(err.message || '重新生成失败', 'error', 5000);
+  } finally {
+    if (typing) typing.remove();
+    state.streaming = false;
+    el.btnSend.disabled = false;
+  }
 }
 
 /* ---------------- 心情 ---------------- */
@@ -516,9 +691,8 @@ function openSettingsModal() {
   el.setUserCall.value = s.user_call || '';
   el.setUserGender.value = s.user_gender || '';
   el.setUserAge.value = s.user_age || '';
-  el.setVoiceName.value = s.voice_name || 'zh-CN-YunxiNeural';
-  el.setVoiceEnabled.checked = s.voice_enabled !== '0';
   el.setProactive.checked = s.proactive_enabled !== '0';
+  el.setNotify.checked = notifyEnabled();
   setAvatar(el.setAvatarPreview, state.character);
   renderBgPreview();
   toggleProviderGroups();
@@ -538,8 +712,6 @@ async function saveSettings(event) {
     user_call: el.setUserCall.value.trim(),
     user_gender: el.setUserGender.value,
     user_age: el.setUserAge.value.trim(),
-    voice_name: el.setVoiceName.value,
-    voice_enabled: el.setVoiceEnabled.checked ? '1' : '0',
     proactive_enabled: el.setProactive.checked ? '1' : '0',
     clear_api_key: el.setClearKey.checked,
   };
@@ -551,6 +723,19 @@ async function saveSettings(event) {
     await loadSettings();
     el.settingsModal.classList.add('hidden');
     resetIdle();
+
+    const notifyOn = el.setNotify.checked;
+    localStorage.setItem('l_notify', notifyOn ? '1' : '0');
+    if (notifyOn) {
+      ensureAudioCtx();
+      const perm = await ensureNotifyPermission();
+      if (perm === 'denied') {
+        toast('浏览器拒绝了通知权限，可在地址栏左侧重新允许', 'error', 5000);
+      } else if (perm === 'granted') {
+        toast('设置已保存，新消息会弹出通知和提示音');
+        return;
+      }
+    }
     toast('设置已保存');
   } catch (err) {
     toast(err.message || '保存失败', 'error');
@@ -629,19 +814,153 @@ async function clearChat() {
   }
 }
 
+/* ---------------- 新消息提醒 ---------------- */
+const notifyState = { unread: 0, ctx: null };
+
+function notifyEnabled() {
+  return localStorage.getItem('l_notify') !== '0';
+}
+
+function updateTitleIndicator() {
+  document.title = notifyState.unread > 0 ? `(${notifyState.unread}) L · 新消息` : 'L';
+  if (el.headerAvatar) el.headerAvatar.classList.toggle('unread', notifyState.unread > 0);
+}
+
+function ensureAudioCtx() {
+  if (!notifyState.ctx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) notifyState.ctx = new AC();
+  }
+  if (notifyState.ctx && notifyState.ctx.state === 'suspended') {
+    notifyState.ctx.resume().catch(() => {});
+  }
+  return notifyState.ctx;
+}
+
+function notifyBeep(force = false) {
+  if (!force && !notifyEnabled()) return;
+  const ctx = ensureAudioCtx();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const master = ctx.createGain();
+  master.gain.value = 0.85;
+
+  // 低通滤掉刺耳高频，听感更柔和
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.frequency.value = 3800;
+  lp.Q.value = 0.6;
+  master.connect(lp).connect(ctx.destination);
+
+  // 两声柔和的风铃音：D6 → A5，模拟真实琴弦的泛音与自然衰减
+  const notes = [
+    { f: 1174.66, at: 0.0, level: 0.095 },
+    { f: 880.0, at: 0.14, level: 0.08 },
+  ];
+  const partials = [
+    { ratio: 1, gain: 1, decay: 1 },
+    { ratio: 2, gain: 0.26, decay: 0.62 },
+    { ratio: 2.76, gain: 0.11, decay: 0.42 },
+  ];
+
+  notes.forEach(({ f, at, level }) => {
+    const start = now + at;
+    partials.forEach(({ ratio, gain, decay }) => {
+      const freq = f * ratio;
+      if (freq > 16000) return;
+      const osc = ctx.createOscillator();
+      const env = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      // 极轻微下滑，避免电子味
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.998, start + 0.9 * decay);
+      env.gain.setValueAtTime(0.0001, start);
+      env.gain.exponentialRampToValueAtTime(level * gain, start + 0.012);
+      env.gain.exponentialRampToValueAtTime(0.0001, start + 0.85 * decay + 0.15);
+      osc.connect(env).connect(master);
+      osc.start(start);
+      osc.stop(start + 1.05 * decay + 0.2);
+    });
+  });
+}
+
+async function ensureNotifyPermission() {
+  if (!('Notification' in window)) return 'unsupported';
+  if (Notification.permission === 'granted' || Notification.permission === 'denied') {
+    return Notification.permission;
+  }
+  try {
+    return await Notification.requestPermission();
+  } catch (_) {
+    return Notification.permission;
+  }
+}
+
+function showDesktopNotification(body) {
+  if (!notifyEnabled()) return;
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  try {
+    const name = state.character ? state.character.name : 'L';
+    const n = new Notification(`${name} 想你了`, {
+      body,
+      icon: '/static/icon-192.png',
+      badge: '/static/icon-192.png',
+      tag: 'l-new-message',
+      renotify: true,
+      silent: true,
+    });
+    n.onclick = () => {
+      window.focus();
+      n.close();
+      clearUnread(true);
+    };
+  } catch (_) { /* ignore */ }
+}
+
+function previewNotifySound() {
+  const ctx = ensureAudioCtx();
+  if (!ctx) {
+    toast('当前浏览器不支持提示音', 'error');
+    return;
+  }
+  if (ctx.state === 'suspended') {
+    ctx.resume().then(() => notifyBeep(true)).catch(() => notifyBeep(true));
+  } else {
+    notifyBeep(true);
+  }
+}
+
+function markUnread(count) {
+  notifyState.unread += count;
+  updateTitleIndicator();
+}
+
+function clearUnread(showTip = false) {
+  if (!notifyState.unread) return;
+  const count = notifyState.unread;
+  notifyState.unread = 0;
+  updateTitleIndicator();
+  if (showTip) toast(`你离开的时候，L 给你发了 ${count} 条新消息`);
+}
+
 /* ---------------- 主动消息 ---------------- */
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let idleTimer = null;
 let idleCount = 0;
-const IDLE_FIRST = 4 * 60 * 1000;
-const IDLE_NEXT = 8 * 60 * 1000;
+// 主动消息节奏：4 分钟后第一条，之后按 8 / 20 / 30 分钟递增，最多 5 条
+const IDLE_STEPS = [4 * 60 * 1000, 8 * 60 * 1000, 20 * 60 * 1000, 30 * 60 * 1000];
+const IDLE_MAX = 5;
+
+function nextIdleDelay() {
+  return IDLE_STEPS[Math.min(idleCount, IDLE_STEPS.length - 1)];
+}
 
 function scheduleIdle(delay) {
   clearTimeout(idleTimer);
   if (!state.settings || state.settings.proactive_enabled === '0') return;
-  idleTimer = setTimeout(runProactive, delay === undefined
-    ? (idleCount > 0 ? IDLE_NEXT : IDLE_FIRST)
-    : delay);
+  if (idleCount >= IDLE_MAX) return;
+  idleTimer = setTimeout(runProactive, delay === undefined ? nextIdleDelay() : delay);
 }
 
 function resetIdle() {
@@ -651,7 +970,7 @@ function resetIdle() {
 
 async function runProactive() {
   if (!state.character) return;
-  if (state.streaming || document.hidden || el.input.value.trim()) {
+  if (state.streaming || el.input.value.trim()) {
     scheduleIdle(60 * 1000);
     return;
   }
@@ -666,24 +985,29 @@ async function runProactive() {
     }
     const list = data.messages || [];
     if (!list.length) {
-      scheduleIdle(IDLE_NEXT);
+      scheduleIdle(nextIdleDelay());
       return;
     }
     const last = list[list.length - 1];
+    const away = document.hidden || !document.hasFocus();
     for (const msg of list) {
-      appendMessage('assistant', msg.text, msg.audio, msg.mid);
-      if (msg.audio && state.ttsOn && msg === last) {
-        const row = el.messages.querySelector(`.msg[data-mid="${msg.mid}"]`);
-        const bar = row && row.querySelector('.voice-bar');
-        if (bar) playVoice(bar);
-      }
+      appendMessage('assistant', msg.text, msg.mid);
       await sleep(700);
     }
     idleCount += 1;
+
+    // 用户不在当前页面：弹通知 + 提示音 + 标题未读数
+    if (away) {
+      markUnread(list.length);
+      notifyBeep();
+      showDesktopNotification(last.text);
+    } else {
+      toast('L 主动来找你了', 'memory');
+    }
   } catch (_) {
     typing.remove();
   }
-  if (idleCount < 2) scheduleIdle();
+  scheduleIdle();
 }
 
 /* ---------------- 事件绑定 ---------------- */
@@ -699,6 +1023,14 @@ function bindEvents() {
 
   el.settingsForm.addEventListener('submit', saveSettings);
   el.setProvider.addEventListener('change', toggleProviderGroups);
+  $('btnTestNotify').addEventListener('click', previewNotifySound);
+
+  el.btnCancelQuote.addEventListener('click', clearQuote);
+  document.addEventListener('click', closeMessageMenu);
+  document.addEventListener('scroll', closeMessageMenu, true);
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') closeMessageMenu();
+  });
 
   el.setAvatarInput.addEventListener('change', () => {
     const file = el.setAvatarInput.files && el.setAvatarInput.files[0];
@@ -722,14 +1054,6 @@ function bindEvents() {
     modal.addEventListener('click', (e) => {
       if (e.target === modal) modal.classList.add('hidden');
     });
-  });
-
-  el.btnTts.addEventListener('click', () => {
-    state.ttsOn = !state.ttsOn;
-    localStorage.setItem('l_tts', state.ttsOn ? '1' : '0');
-    if (!state.ttsOn && currentAudio) currentAudio.pause();
-    applyTtsButton();
-    toast(state.ttsOn ? '语音自动播放已开启' : '语音自动播放已关闭');
   });
 
   $('btnClearMemories').addEventListener('click', async () => {
@@ -765,14 +1089,32 @@ function bindEvents() {
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) resetIdle();
+    if (!document.hidden) {
+      resetIdle();
+      if (notifyState.unread > 0) {
+        loadMessages();
+        clearUnread(true);
+      }
+    }
   });
+
+  window.addEventListener('focus', () => {
+    if (notifyState.unread > 0) {
+      loadMessages();
+      clearUnread(true);
+    }
+  });
+
+  // 首次交互时解锁音频上下文，保证提示音能播放
+  document.addEventListener('pointerdown', () => {
+    if (notifyEnabled()) ensureAudioCtx();
+  }, { once: true });
 }
 
 /* ---------------- 启动 ---------------- */
 async function init() {
   bindEvents();
-  applyTtsButton();
+  updateTitleIndicator();
 
   try {
     await loadSettings();

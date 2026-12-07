@@ -185,6 +185,28 @@ body {
 .chat-header .avatar.lg {
   cursor: pointer;
   transition: box-shadow 0.2s;
+  overflow: visible;
+}
+
+.chat-header .avatar.lg img { border-radius: 50%; }
+
+.chat-header .avatar.lg.unread::after {
+  content: '';
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ff5f9e;
+  border: 2px solid var(--bg);
+  box-shadow: 0 0 0 3px rgba(255, 95, 158, 0.25);
+  animation: unreadPulse 1.6s ease-in-out infinite;
+}
+
+@keyframes unreadPulse {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(255, 95, 158, 0.2); }
+  50% { box-shadow: 0 0 0 6px rgba(255, 95, 158, 0.05); }
 }
 
 .chat-header .avatar.lg:hover {
@@ -322,34 +344,86 @@ body {
 .msg.user .msg-body { align-items: flex-end; }
 
 .bubble {
+  position: relative;
   max-width: 100%;
-  padding: 11px 15px;
-  border-radius: 16px;
+  padding: 12px 17px;
+  border-radius: 24px 28px 22px 28px / 28px 22px 28px 24px;
   font-size: 14.5px;
   line-height: 1.72;
+  color: #1b1a24;
+  background:
+    radial-gradient(140% 160% at 28% 18%, #ffffff 0%, #fdfdff 48%, #eef4ff 100%);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow:
+    0 0 18px rgba(255, 255, 255, 0.65),
+    0 0 44px rgba(178, 208, 255, 0.35),
+    0 14px 34px rgba(0, 0, 0, 0.38);
   white-space: pre-wrap;
   word-break: break-word;
 }
 
+/* L 的气泡偏冷蓝，自己的偏纯白发光 */
 .msg.assistant .bubble {
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-bottom-left-radius: 5px;
+  background: radial-gradient(140% 160% at 28% 18%, #ffffff 0%, #f7faff 55%, #e6efff 100%);
+  border-bottom-left-radius: 6px;
 }
 
 .msg.user .bubble {
-  background: var(--grad);
-  color: #fff;
-  border-bottom-right-radius: 5px;
-  box-shadow: 0 10px 26px rgba(161, 92, 255, 0.22);
+  background: radial-gradient(140% 160% at 70% 18%, #ffffff 0%, #fffdfd 55%, #f4f0ff 100%);
+  border-bottom-right-radius: 6px;
+  box-shadow:
+    0 0 18px rgba(255, 255, 255, 0.7),
+    0 0 46px rgba(255, 196, 226, 0.32),
+    0 14px 34px rgba(0, 0, 0, 0.38);
+}
+
+/* 气泡角上的迷你装饰：星星 / 加号 / 爱心 */
+.bubble::before,
+.bubble::after {
+  position: absolute;
+  pointer-events: none;
+  font-size: 11px;
+  line-height: 1;
+  opacity: 0.75;
+  text-shadow: 0 0 8px rgba(255, 255, 255, 0.9);
+}
+
+.msg.assistant .bubble::before {
+  content: "✦";
+  top: -8px;
+  right: -7px;
+  color: #cfe0ff;
+}
+
+.msg.assistant .bubble::after {
+  content: "＋";
+  bottom: -9px;
+  left: -8px;
+  color: #d8e6ff;
+  opacity: 0.6;
+}
+
+.msg.user .bubble::before {
+  content: "♡";
+  top: -9px;
+  left: -8px;
+  color: #ffd6e8;
+}
+
+.msg.user .bubble::after {
+  content: "✧";
+  bottom: -9px;
+  right: -8px;
+  color: #e6dcff;
+  opacity: 0.6;
 }
 
 .bubble em {
-  color: var(--pink-2);
+  color: #c04b83;
   font-style: italic;
 }
 
-.msg.assistant .bubble em { color: #c9a6ff; }
+.msg.assistant .bubble em { color: #7a6bff; }
 
 .day-divider {
   text-align: center;
@@ -367,6 +441,90 @@ body {
 }
 
 .notice.error { color: var(--danger); }
+
+/* ---------- 引用 / 消息菜单 ---------- */
+.quote-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% - 52px);
+  max-width: 860px;
+  margin: 0 auto 6px;
+  padding: 7px 12px;
+  border-left: 3px solid var(--pink-2);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.quote-label { flex: none; color: var(--pink-2); }
+
+.quote-text {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quote-close {
+  flex: none;
+  padding: 2px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.quote-block {
+  display: -webkit-box;
+  margin-bottom: 6px;
+  padding: 2px 0 2px 8px;
+  border-left: 3px solid rgba(90, 110, 160, 0.35);
+  color: rgba(40, 45, 70, 0.62);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  overflow: hidden;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+
+.msg.user .quote-block {
+  border-left-color: rgba(120, 100, 190, 0.35);
+  color: rgba(52, 46, 84, 0.62);
+}
+
+.msg-menu {
+  position: fixed;
+  z-index: 300;
+  min-width: 128px;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: rgba(30, 24, 42, 0.96);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(16px);
+  animation: fadeUp 0.12s ease;
+}
+
+.msg-menu button {
+  display: block;
+  width: 100%;
+  padding: 9px 12px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.msg-menu button:hover { background: var(--panel-strong); }
+
+.msg-menu button.danger { color: var(--danger); }
 
 .typing .bubble {
   display: flex;
@@ -386,79 +544,6 @@ body {
 
 .typing .dot:nth-child(2) { animation-delay: 0.2s; }
 .typing .dot:nth-child(3) { animation-delay: 0.4s; }
-
-/* ---------- 语音条 ---------- */
-.voice-bar {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 186px;
-  padding: 7px 12px;
-  border-radius: 14px;
-  border: 1px solid var(--border);
-  background: var(--panel);
-  cursor: pointer;
-  user-select: none;
-  transition: background 0.18s, border-color 0.18s;
-}
-
-.voice-bar:hover {
-  background: var(--panel-strong);
-  border-color: rgba(255, 95, 158, 0.3);
-}
-
-.voice-play {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  background: var(--grad);
-  color: #fff;
-  font-size: 10px;
-  display: grid;
-  place-items: center;
-  flex: none;
-  padding-left: 2px;
-}
-
-.voice-wave {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  height: 18px;
-  flex: 1;
-}
-
-.voice-wave i {
-  display: block;
-  width: 2px;
-  height: 6px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.3);
-}
-
-.voice-wave i:nth-child(2n) { height: 10px; }
-.voice-wave i:nth-child(3n) { height: 14px; }
-.voice-wave i:nth-child(4n) { height: 8px; }
-
-.voice-bar.playing .voice-wave i {
-  background: var(--pink-2);
-  animation: wave 0.9s ease-in-out infinite;
-}
-
-.voice-bar.playing .voice-wave i:nth-child(2n) { animation-delay: 0.12s; }
-.voice-bar.playing .voice-wave i:nth-child(3n) { animation-delay: 0.24s; }
-.voice-bar.playing .voice-wave i:nth-child(4n) { animation-delay: 0.36s; }
-
-.voice-dur {
-  font-size: 11px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-@keyframes wave {
-  0%, 100% { transform: scaleY(0.5); }
-  50% { transform: scaleY(1.8); }
-}
 
 /* ---------- 输入框 ---------- */
 .composer {

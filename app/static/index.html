@@ -43,12 +43,17 @@
         </div>
         <div class="head-actions">
           <button class="icon-btn" id="btnMemories" title="长期记忆">🧠</button>
-          <button class="icon-btn" id="btnTts" title="语音朗读">🔊</button>
           <button class="icon-btn" id="btnClear" title="清空聊天">🧹</button>
         </div>
       </header>
 
       <div class="messages" id="messages"></div>
+
+      <div class="quote-bar hidden" id="quoteBar">
+        <span class="quote-label" id="quoteLabel">引用</span>
+        <span class="quote-text" id="quoteText"></span>
+        <button type="button" class="quote-close" id="btnCancelQuote">✕</button>
+      </div>
 
       <form class="composer" id="composer">
         <textarea id="input" rows="1" placeholder="说点什么吧…（Enter 发送，Shift + Enter 换行）"></textarea>
@@ -88,23 +93,13 @@
       </div>
 
       <div class="field-group">
-        <div class="group-title">语音条</div>
-        <label class="field">L 的声音
-          <select id="setVoiceName">
-            <option value="zh-CN-YunxiNeural">云希 · 清朗青年男声</option>
-            <option value="zh-CN-YunyeNeural">云野 · 沉稳男声</option>
-            <option value="zh-CN-YunjianNeural">云健 · 低沉男声</option>
-            <option value="zh-CN-XiaoxiaoNeural">晓晓 · 女声</option>
-          </select>
-        </label>
-        <label class="check"><input type="checkbox" id="setVoiceEnabled"> 生成语音条（每条回复附带可播放语音）</label>
-        <p class="tip">语音由 edge-tts 在线合成，需要联网；关闭后不再生成，可节省时间。</p>
-      </div>
-
-      <div class="field-group">
         <div class="group-title">聊天方式</div>
         <label class="check"><input type="checkbox" id="setProactive"> 空闲几分钟后主动找你聊天</label>
-        <p class="tip">像真人一样，L 会在你离开一会儿后主动发消息；需要页面保持打开。</p>
+        <div class="field-row" style="align-items:center;">
+          <label class="check" style="flex:1;"><input type="checkbox" id="setNotify"> 新消息提醒（桌面通知 + 提示音）</label>
+          <button type="button" class="btn btn-ghost" id="btnTestNotify">试听</button>
+        </div>
+        <p class="tip">像真人一样，L 会在你离开一会儿后主动发消息；开启提醒后，切到别的标签页也会弹出通知和提示音。需要页面保持打开。</p>
       </div>
 
       <div class="field-group">
