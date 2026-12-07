@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS users (
     gender TEXT NOT NULL DEFAULT '',
     age TEXT NOT NULL DEFAULT '',
     avatar TEXT,
+    is_admin INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS settings (
@@ -138,6 +139,14 @@ def init_db() -> None:
         mem_columns = [r["name"] for r in conn.execute("PRAGMA table_info(memories)").fetchall()]
         if "session_id" not in mem_columns:
             conn.execute("ALTER TABLE memories ADD COLUMN session_id TEXT")
+        user_columns = [r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()]
+        if "is_admin" not in user_columns:
+            conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+        # 还没有管理员时，最早注册的账号自动成为管理员
+        conn.execute(
+            "UPDATE users SET is_admin = 1 WHERE id = (SELECT MIN(id) FROM users)"
+            " AND NOT EXISTS (SELECT 1 FROM users WHERE is_admin = 1)"
+        )
         if "quote" not in columns:
             conn.execute("ALTER TABLE messages ADD COLUMN quote TEXT")
         conn.executescript(SESSION_INDEXES)
@@ -283,13 +292,14 @@ def _gen_uid(conn: sqlite3.Connection) -> str:
             return uid
 
 
-def create_user(username: str, password: str, nickname: str) -> dict:
+def create_user(username: str, password: str, nickname: str,
+                is_admin: bool = False) -> dict:
     with db() as conn:
         uid = _gen_uid(conn)
         conn.execute(
-            "INSERT INTO users(uid, username, password, nickname, created_at)"
-            " VALUES(?,?,?,?,?)",
-            (uid, username, password, nickname or username, now()),
+            "INSERT INTO users(uid, username, password, nickname, is_admin, created_at)"
+            " VALUES(?,?,?,?,?,?)",
+            (uid, username, password, nickname or username, 1 if is_admin else 0, now()),
         )
     return get_user_by_uid(uid)
 
@@ -441,6 +451,26 @@ def get_settings() -> dict:
         if not cur or cur == (DEFAULT_SETTINGS.get(key) or ""):
             data[key] = env_val
     return data
+
+
+def ensure_setting(key: str, value: str) -> str:
+    """设置项不存在时写入并返回最终值（并发安全）。"""
+    with db() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)", (key, value)
+        )
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return row["value"]
+
+
+def ensure_setting(key: str, value: str) -> str:
+    """设置项不存在时写入并返回最终值（并发安全）。"""
+    with db() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)", (key, value)
+        )
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return row["value"]
 
 
 def save_settings(updates: dict) -> None:

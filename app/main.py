@@ -6,6 +6,7 @@ import json
 import random
 import re
 import secrets
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -37,13 +38,29 @@ PUBLIC_PATHS = {"/", "/favicon.ico", "/api/auth", "/api/register", "/api/login",
 PUBLIC_PREFIXES = ("/static/", "/media/", "/backgrounds/", "/audio/")
 
 
+PBKDF2_ITERATIONS = 260_000
+PASSWORD_MAX = 128
+
+
 def _hash_password(password: str, salt: str | None = None) -> str:
-    salt = salt or secrets.token_hex(8)
-    digest = hashlib.sha256((salt + password).encode("utf-8")).hexdigest()
-    return f"{salt}${digest}"
+    """PBKDF2-HMAC-SHA256 存储密码，慢哈希可抵抗离线爆破。"""
+    salt = salt or secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"),
+                                 bytes.fromhex(salt), PBKDF2_ITERATIONS).hex()
+    return f"pbkdf2${PBKDF2_ITERATIONS}${salt}${digest}"
 
 
 def _check_password(password: str, stored: str) -> bool:
+    if stored.startswith("pbkdf2$"):
+        try:
+            _, iterations, salt, digest = stored.split("$", 3)
+            expected = hashlib.pbkdf2_hmac(
+                "sha256", password.encode("utf-8"), bytes.fromhex(salt), int(iterations)
+            ).hex()
+        except (ValueError, TypeError):
+            return False
+        return hmac.compare_digest(expected, digest)
+    # 兼容早期 sha256(salt + password) 格式
     try:
         salt, digest = stored.split("$", 1)
     except ValueError:
@@ -54,14 +71,17 @@ def _check_password(password: str, stored: str) -> bool:
 
 def _user_secret() -> str:
     secret = db.get_settings().get("user_secret", "")
-    if not secret:
-        secret = secrets.token_hex(32)
-        db.save_settings({"user_secret": secret})
-    return secret
+    if secret:
+        return secret
+    return db.ensure_setting("user_secret", secrets.token_hex(32))
 
 
-def _user_cookie(uid: str) -> str:
-    sig = hmac.new(_user_secret().encode(), uid.encode(), hashlib.sha256).hexdigest()
+def _user_cookie(user: dict) -> str:
+    """Cookie 签名绑定密码哈希：改密后旧 Cookie 立即失效。"""
+    uid = user["uid"]
+    sig = hmac.new(_user_secret().encode(),
+                   f"{uid}:{user['password']}".encode("utf-8"),
+                   hashlib.sha256).hexdigest()
     return f"{uid}.{sig}"
 
 
@@ -69,10 +89,51 @@ def _user_from_cookie(value: str) -> dict | None:
     if not value or "." not in value:
         return None
     uid, sig = value.rsplit(".", 1)
-    expected = hmac.new(_user_secret().encode(), uid.encode(), hashlib.sha256).hexdigest()
+    user = db.get_user_by_uid(uid)
+    if not user:
+        return None
+    expected = hmac.new(_user_secret().encode(),
+                        f"{uid}:{user['password']}".encode("utf-8"),
+                        hashlib.sha256).hexdigest()
     if not hmac.compare_digest(sig, expected):
         return None
-    return db.get_user_by_uid(uid)
+    return user
+
+
+# 简单的内存限流：防暴力破解 / 批量注册（单实例部署足够）
+_rate: dict[str, list[float]] = {}
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _too_many(key: str, limit: int, window: float) -> bool:
+    now = time.monotonic()
+    hits = [t for t in _rate.get(key, []) if now - t < window]
+    _rate[key] = hits
+    return len(hits) >= limit
+
+
+def _hit(key: str) -> None:
+    now = time.monotonic()
+    _rate.setdefault(key, []).append(now)
+    if len(_rate) > 2000:
+        cutoff = now - 3600
+        for stale in [k for k, v in _rate.items() if not v or v[-1] < cutoff]:
+            _rate.pop(stale, None)
+
+
+def _reset(key: str) -> None:
+    _rate.pop(key, None)
+
+
+def _cookie_secure(request: Request) -> bool:
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+    return proto == "https"
 
 
 def _public_user(user: dict) -> dict:
@@ -85,7 +146,14 @@ def _public_user(user: dict) -> dict:
         "age": user["age"],
         "avatar": user["avatar"],
         "created_at": user["created_at"],
+        "is_admin": bool(user.get("is_admin")),
     }
+
+
+def _require_admin(request: Request) -> None:
+    user = getattr(request.state, "user", None)
+    if not (user and user.get("is_admin")):
+        raise HTTPException(403, "只有管理员可以修改这项设置")
 
 
 def _user_settings(request: Request) -> dict:
@@ -147,20 +215,24 @@ async def api_auth(request: Request):
 
 
 @app.post("/api/register")
-async def api_register(payload: RegisterIn):
+async def api_register(payload: RegisterIn, request: Request):
     username = payload.username.strip()
     password = payload.password
     if not 2 <= len(username) <= 20:
         raise HTTPException(400, "用户名需要 2–20 个字符")
-    if len(password) < 6:
-        raise HTTPException(400, "密码至少 6 位")
+    if not 6 <= len(password) <= PASSWORD_MAX:
+        raise HTTPException(400, "密码需要 6–128 位")
+    ip = _client_ip(request)
+    if _too_many(f"reg:{ip}", 10, 3600):
+        raise HTTPException(429, "注册太频繁，请稍后再试")
+    _hit(f"reg:{ip}")
     if db.get_user_by_username(username):
         raise HTTPException(409, "用户名已被占用")
     first = db.count_users() == 0
     user = db.create_user(username, _hash_password(password),
-                          payload.nickname.strip()[:20])
+                          payload.nickname.strip()[:20], is_admin=first)
     if first:
-        # 第一个账号承接旧版本的聊天记录和“关于你”
+        # 第一个账号（管理员）承接旧版本的聊天记录和“关于你”
         s = db.get_settings()
         if s.get("user_call") or s.get("user_gender") or s.get("user_age"):
             db.update_user_profile(user["uid"], user["nickname"], s.get("user_call", ""),
@@ -169,26 +241,44 @@ async def api_register(payload: RegisterIn):
     if not db.claim_legacy(user["uid"]):
         db.add_greetings(user["uid"])
     resp = JSONResponse({"ok": True, "user": _public_user(user)})
-    resp.set_cookie(USER_COOKIE, _user_cookie(user["uid"]), max_age=USER_MAX_AGE,
-                    httponly=True, samesite="lax", path="/")
+    resp.set_cookie(USER_COOKIE, _user_cookie(user), max_age=USER_MAX_AGE,
+                    httponly=True, samesite="lax", path="/",
+                    secure=_cookie_secure(request))
     return resp
 
 
 @app.post("/api/login")
-async def api_login(payload: LoginIn):
-    user = db.get_user_by_username(payload.username.strip())
-    if not user or not _check_password(payload.password, user["password"]):
+async def api_login(payload: LoginIn, request: Request):
+    username = payload.username.strip()
+    password = payload.password
+    if len(password) > PASSWORD_MAX:
         raise HTTPException(401, "用户名或密码错误")
+    ip = _client_ip(request)
+    user_key = f"login:{ip}:{username.lower()}"
+    ip_key = f"loginip:{ip}"
+    if _too_many(user_key, 10, 300) or _too_many(ip_key, 30, 300):
+        raise HTTPException(429, "尝试次数过多，请 5 分钟后再试")
+    user = db.get_user_by_username(username)
+    if not user or not _check_password(password, user["password"]):
+        _hit(user_key)
+        _hit(ip_key)
+        raise HTTPException(401, "用户名或密码错误")
+    _reset(user_key)
+    if not user["password"].startswith("pbkdf2$"):
+        # 旧格式哈希在登录成功时自动升级
+        db.set_user_password(user["uid"], _hash_password(password))
+        user = db.get_user_by_uid(user["uid"])
     resp = JSONResponse({"ok": True, "user": _public_user(user)})
-    resp.set_cookie(USER_COOKIE, _user_cookie(user["uid"]), max_age=USER_MAX_AGE,
-                    httponly=True, samesite="lax", path="/")
+    resp.set_cookie(USER_COOKIE, _user_cookie(user), max_age=USER_MAX_AGE,
+                    httponly=True, samesite="lax", path="/",
+                    secure=_cookie_secure(request))
     return resp
 
 
 @app.post("/api/logout")
-async def api_logout():
+async def api_logout(request: Request):
     resp = JSONResponse({"ok": True})
-    resp.delete_cookie(USER_COOKIE, path="/")
+    resp.delete_cookie(USER_COOKIE, path="/", secure=_cookie_secure(request))
     return resp
 
 
@@ -206,10 +296,16 @@ async def api_change_password(payload: PasswordIn, request: Request):
     user = request.state.user
     if not _check_password(payload.old, user["password"]):
         raise HTTPException(400, "原密码不正确")
-    if len(payload.new) < 6:
-        raise HTTPException(400, "新密码至少 6 位")
+    if not 6 <= len(payload.new) <= PASSWORD_MAX:
+        raise HTTPException(400, "新密码需要 6–128 位")
     db.set_user_password(user["uid"], _hash_password(payload.new))
-    return {"ok": True}
+    # 重新签发 Cookie（旧 Cookie 因签名绑定旧密码而立即失效）
+    updated = db.get_user_by_uid(user["uid"])
+    resp = JSONResponse({"ok": True})
+    resp.set_cookie(USER_COOKIE, _user_cookie(updated), max_age=USER_MAX_AGE,
+                    httponly=True, samesite="lax", path="/",
+                    secure=_cookie_secure(request))
+    return resp
 
 
 @app.post("/api/me/avatar")
@@ -257,7 +353,8 @@ async def api_list_characters():
 
 
 @app.post("/api/character/avatar")
-async def api_update_avatar(avatar: UploadFile = File(...)):
+async def api_update_avatar(request: Request, avatar: UploadFile = File(...)):
+    _require_admin(request)
     characters = db.list_characters()
     if not characters:
         raise HTTPException(404, "角色不存在")
@@ -269,7 +366,8 @@ async def api_update_avatar(avatar: UploadFile = File(...)):
 
 @app.put("/api/characters/{cid}/profile")
 async def api_update_profile(cid: int, payload: CharacterProfileIn, request: Request):
-    """修改角色人设：名字 / 人设 / 开场白。"""
+    """修改角色人设：名字 / 人设 / 开场白（仅管理员）。"""
+    _require_admin(request)
     char = db.get_character(cid)
     if not char:
         raise HTTPException(404, "角色不存在")
@@ -546,14 +644,16 @@ async def api_clear_memories(cid: int, request: Request):
 
 # ---------------- 聊天背景 ----------------
 @app.post("/api/background")
-async def api_upload_background(file: UploadFile = File(...)):
+async def api_upload_background(request: Request, file: UploadFile = File(...)):
+    _require_admin(request)
     filename = _save_image(file, await file.read(), db.BACKGROUND_DIR)
     db.save_settings({"chat_bg": filename})
     return {"chat_bg": filename}
 
 
 @app.delete("/api/background")
-async def api_clear_background():
+async def api_clear_background(request: Request):
+    _require_admin(request)
     db.save_settings({"chat_bg": ""})
     return {"ok": True}
 
@@ -564,7 +664,8 @@ class TtsPreviewIn(BaseModel):
 
 
 @app.post("/api/tts/preview")
-async def api_tts_preview(payload: TtsPreviewIn):
+async def api_tts_preview(payload: TtsPreviewIn, request: Request):
+    _require_admin(request)
     settings = db.get_settings()
     if not (settings.get("tts_key") or "").strip():
         raise HTTPException(400, "请先填写 MiniMax API Key")
@@ -605,7 +706,8 @@ async def api_get_settings():
 
 
 @app.put("/api/settings")
-async def api_save_settings(payload: dict):
+async def api_save_settings(payload: dict, request: Request):
+    _require_admin(request)
     updates = {}
     for key in ALLOWED_SETTING_KEYS:
         if key in payload and payload[key] is not None:

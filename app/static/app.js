@@ -60,6 +60,7 @@ const el = {
   profileModal: $('profileModal'),
   profileAvatar: $('profileAvatar'),
   profileNick: $('profileNick'),
+  profileBadge: $('profileBadge'),
   profileUid: $('profileUid'),
   profileDate: $('profileDate'),
   profileNickInput: $('profileNickInput'),
@@ -1562,6 +1563,8 @@ function renderUserChip() {
   }
   el.sideUserName.textContent = u.nickname || u.username;
   el.sideUserId.textContent = 'ID ' + u.uid;
+  const settingsBtn = $('btnSettings');
+  if (settingsBtn) settingsBtn.classList.toggle('hidden', !u.is_admin);
 }
 
 function renderProfileAvatar() {
@@ -1581,6 +1584,7 @@ function openProfile() {
   const u = state.user;
   if (!u) return;
   el.profileNick.textContent = u.nickname || u.username;
+  el.profileBadge.classList.toggle('hidden', !u.is_admin);
   el.profileUid.textContent = u.uid;
   el.profileDate.textContent = '注册于 ' + String(u.created_at || '').slice(0, 10);
   el.profileNickInput.value = u.nickname || '';
